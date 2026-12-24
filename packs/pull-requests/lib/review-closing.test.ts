@@ -508,6 +508,7 @@ test("an unanswered blocker gets no closing read, and the refusal says how to ea
   expect(refused).toStartWith(spent);
   expect(refused).toContain("Triage each finding by this rule:\n- Fix only a blocker or major");
   expect(refused).toContain("Auto and Full share one closing read.");
+  expect(refused).toContain(`When the user already typed "run one more round for example/product#42", run this command again at once with --override '<date> "<their words>"' and ask no card.`);
   expect(refused).toContain(`answer each blocker with hedge proof respond, "<n>. fixed in <sha>: <how>", or "<n>. rejected: <why>" when its trigger does not hold, then run this command again on that commit, before you push it.`);
   expect(refused).not.toContain(capCard);
   expect(await refusal(pr.hedge("show", "--round", "final-2"))).not.toBe("ran");
