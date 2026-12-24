@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { recordSlackStart } from "../../base/lib/slack-started.ts";
 import { readThreadWords, type TurnItem } from "../../../src/integrations/t3/index.ts";
@@ -103,6 +103,17 @@ test("a thread that Slack started counts no typed request", async () => {
   expect(run.output).toContain("Slack started thread thread-1");
 }, 60_000);
 
+test("a typed request does not count when Hedge cannot read the threads to rule out a Slack start", async () => {
+  const { pr, head } = await atCap("full");
+  hear(pr, [typed(request)]);
+  pr.t3.threads = async () => { throw new Error("T3 is down"); };
+  const run = await override(pr, head, request);
+  expect(run.code).toBe(1);
+  expect(run.output).toContain("Hedge cannot tell whether Slack started thread thread-1 (");
+  expect(run.output).toContain("T3 is down");
+  expect(started(pr)).toBe(false);
+}, 60_000);
+
 test("a card answer that spells the request is still a card answer: it counts only on the round card", async () => {
   const { pr, head } = await atCap();
   pr.choose(request, `Which lane goes next for ${ref}?`);
@@ -138,6 +149,37 @@ test("a request counts only when typed after the PR's last finished round, and o
   const again = await override(pr, head, request);
   expect(again.code).toBe(1);
   expect(existsSync(join(pr.pullRequest, "reviews/4"))).toBe(false);
+}, 120_000);
+
+const hour = 3_600_000;
+const finishedAt = (findings: string, offset: number) => utimesSync(findings, new Date(Date.now() + offset), new Date(Date.now() + offset));
+
+test("a request typed between two finished rounds is older than the last one and does not count", async () => {
+  const { pr, head } = await atCap();
+  finishedAt(join(pr.pullRequest, "reviews/1/findings.md"), -hour);
+  finishedAt(join(pr.pullRequest, "reviews/2/findings.md"), hour);
+  hear(pr, [typed(request)]);
+  const between = await override(pr, head, request);
+  expect(between.code).toBe(1);
+  expect(between.output).toContain("after the PR's last finished round");
+  expect(started(pr)).toBe(false);
+  hear(pr, [typed(request, {}, "local", at(2 * hour))]);
+  expect((await override(pr, head, request)).code).toBe(0);
+}, 120_000);
+
+test("the last finished round spans every store the read cap counts: a later round under another spelling of the repository makes an older request not count, and an unreadable store refuses", async () => {
+  const { pr, head } = await atCap();
+  const elsewhere = join(pr.home, ".local/state/hedge/proof/Example/Product/42/reviews/2");
+  cpSync(join(pr.pullRequest, "reviews/2"), elsewhere, { recursive: true });
+  finishedAt(join(elsewhere, "findings.md"), hour);
+  hear(pr, [typed(request)]);
+  const older = await override(pr, head, request);
+  expect(older.code).toBe(1);
+  expect(older.output).toContain("after the PR's last finished round");
+  writeFileSync(join(elsewhere, "round.json"), "{");
+  hear(pr, [typed(request, {}, "local", at(2 * hour))]);
+  expect((await override(pr, head, request)).code).toBe(1);
+  expect(started(pr)).toBe(false);
 }, 120_000);
 
 test("the same words never count for a merge, a gap, a level or a mode", async () => {

@@ -1234,7 +1234,7 @@ async function finishedReviewsIn(reviews: string, purpose: ReviewPurpose = "cove
   return finished.sort((a, b) => (a.finishedAt < b.finishedAt ? -1 : a.finishedAt > b.finishedAt ? 1 : 0));
 }
 
-async function allFinishedReviews(home: string, identity: ProofIdentity) {
+export async function allFinishedReviews(home: string, identity: ProofIdentity) {
   const stores = [join(pullRequestDirectory(home, identity), "reviews"), ...await otherStores(home, identity)];
   const finished = (await Promise.all(stores.map((directory) => finishedReviewsIn(directory)))).flat();
   return finished.sort((a, b) => (a.finishedAt < b.finishedAt ? -1 : a.finishedAt > b.finishedAt ? 1 : 0));
