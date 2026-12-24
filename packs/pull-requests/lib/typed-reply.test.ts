@@ -113,7 +113,7 @@ test("record without --words finds a typed Merge right after the merge question,
 
 test("a typed reply that names no question of Hedge's, quotes its answer, or comes in a thread Slack started never counts", async () => {
   const { pr, head, question } = await gated();
-  for (const [index, words] of [`"Merge"`, `'Merge'`, "“Merge”", "> Merge", "`Merge`", "Merge it", "Merge (Recommended)", "Мerge", "Merge\u200b", "Merge.."].entries()) {
+  for (const [index, words] of [`"Merge"`, `'Merge'`, "“Merge”", "> Merge", "`Merge`", "Merge it", "Merge (Recommended)", "Мerge", "Merge\u200b", "Merge..", "\u212Aeep it open", "Merge?"].entries()) {
     pr.say(words, question, `message-quoted-${index}`);
     await expect(recordMerge(pr, "--message", `message-quoted-${index}`)).rejects.toThrow("not \"Merge\" or \"Keep it open\"");
   }
@@ -142,10 +142,12 @@ test("a typed yes accepts a gap only right after the line Accept the <kind> gap?
   pr.say("no", "No sandbox.\nAccept the prod-shape gap? example/product#42", "message-no");
   await expect(accept("--message", "message-no")).rejects.toThrow(`The user typed "no", which does not accept the gap`);
   await expect(accept("--keep-owed", "--message", "message-no")).rejects.toThrow("is a message the user typed. Only their answer to your question tool counts here");
+  expect((await pr.hedge("gate")).code).toBe(3);
   later(pr);
   pr.say("Yes.", "No sandbox.\nAccept the prod-shape gap? example/product#42", "message-yes");
   expect((await accept()).code).toBe(0);
   expect(ledgerDecisions(pr).at(-1)).toMatchObject({ question: "Accept the prod-shape gap? example/product#42", answer: `2026-10-25 "Accept the gap"`, effect: "accept", where: { message: "message-yes" } });
+  expect((await pr.hedge("gate")).code).toBe(0);
 });
 
 async function cleanSecondRound(pr: Checkout) {

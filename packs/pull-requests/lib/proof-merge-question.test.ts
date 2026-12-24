@@ -133,7 +133,7 @@ test("a Slack thread in Full still prints the card until the user answers it in 
   const question = mergeCardQuestion(ref, head);
   const record = () => pr.decide("record", "--mark", "👤", "--class", "merge", "--pr", "example/product#42", "--condition", `${head}: merge card`);
   pr.say("Merge", question);
-  await expect(record()).rejects.toThrow("No answer");
+  await expect(record()).rejects.toThrow("Slack started thread thread-1 or a thread above it, so a typed reply never counts there");
   expect(afterCard((await pr.hedge("gate")).output)).toEqual([`merge question (thread thread-1): ${question}`]);
   pr.choose("Merge", question);
   expect((await record()).code).toBe(0);

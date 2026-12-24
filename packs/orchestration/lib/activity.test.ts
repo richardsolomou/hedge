@@ -154,7 +154,7 @@ test("a host reads one machine: a linked environment by label or id, or this one
   const words = JSON.parse((await activity(t3, "env-linked", "--thread", "mcp:linked-done", "--words")).output);
   expect(words).toEqual([{ host: "devbox-2", words: [
     { thread: "mcp:linked-done", id: expect.any(String), text: "Old ask", answered: "", at: minutesAgo(200), source: "typed" },
-    { thread: "mcp:linked-done", id: expect.any(String), text: "Ship it", answered: "Done.", at: minutesAgo(80), source: "typed" },
+    { thread: "mcp:linked-done", id: expect.any(String), text: "Ship it", answered: "", at: minutesAgo(80), source: "typed" },
   ] }]);
 });
 

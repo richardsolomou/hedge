@@ -12,7 +12,7 @@ afterEach(() => { for (const cleanup of cleanups.splice(0)) cleanup(); });
 const question = "Merge [example/product#42](https://github.com/example/product/pull/42) at " + "a".repeat(40) + "?";
 const at = "2026-10-25T07:00:00Z";
 type Fields = Record<string, unknown> & { type: string };
-const item = (fields: Fields) => ({ item: { startedAt: at, updatedAt: at, ...fields } });
+const item = (fields: Fields): { item: Fields } => ({ item: { startedAt: at, updatedAt: at, ...fields } });
 const said = (text: string) => item({ type: "assistant_message", text });
 const typed = (id: string, text: string, fields: Partial<Fields> = {}) => item({ type: "user_message", createdBy: "user", creationSource: "web", messageId: id, text, ...fields });
 const card = (id: string, answered: boolean) => item({ id, requestId: `r-${id}`, type: "user_input_request", ...answered ? { questionAnswer: { questionTextById: { "0": "Which branch?" }, answers: { "0": "main" } } } : {} });

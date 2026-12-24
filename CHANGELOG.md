@@ -6,6 +6,23 @@ Under each `### ` heading of a release, a line gives the date, the pull request,
 
 ## [Unreleased]
 
+### A typed reply right after Hedge's question counts
+
+- When you type the answer right after an agent's message whose last line is
+  Hedge's question, `hedge decision record`, `hedge proof review --override`
+  and `hedge proof level set --message` count it, as they count a card answer.
+  This covers merge, gap, round and level questions. A merge takes "Merge" or
+  "Keep it open", never "yes". Case and one final "." or "!" do not matter.
+- In every mode, "run one more round for <owner/repo>#<n>" typed on its own
+  starts a round. In mode auto and mode full, a typed reply to a round
+  question in the agent's message never does.
+- A reply does not count when anything comes between the question and it,
+  such as a card, an approval, a plan or a relayed message. It also does not
+  count when the agent's turn holds another question mark in any form, when it
+  is quoted, or when Slack started the thread. Hedge then asks on a card.
+- Hedge records a typed choice in the card option's words, so engines that
+  know only cards read it the same way.
+
 ### A merged PR keeps its proof receipt
 
 - `hedge proof receipt`, with or without `--body-only`, `--github` or

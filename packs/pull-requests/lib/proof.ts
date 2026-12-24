@@ -605,7 +605,7 @@ const fullRefs = ({ repository, pr }: PrRef) => [`#${pr}`, `${repository.split("
 
 /** A typed request that names the action and this PR in full, such as "run one more round for owner/repo#12". */
 export function asksRoundInFull(words: string, ref: PrRef) {
-  const request = /^run one more (?:review )?round (?:for|on) (\S+)$/.exec(typedWords(words) ?? "");
+  const request = /^run one more (?:review )?round (?:for|on) (\S+)$/.exec(typedWords(words));
   return request !== null && fullRefs(ref).includes(request[1]!);
 }
 

@@ -74,23 +74,18 @@ export const asksHedgeQuestion = (message: string, ref: PrRef) => {
   return question !== "" && (mergeCardIn(question, ref) !== undefined || typedGapKinds(question, ref) !== undefined || isRoundCardFor(question, ref, true) || levelCardIn(question, ref) !== undefined);
 };
 
-const quoteMarks = /["'`\u2018\u2019\u201A\u201B\u201C\u201D\u201E\u201F\u00AB\u00BB\u2039\u203A\u300C-\u300F\uFF02\uFF07]/u;
-
-/** A typed reply in lower case with single spaces and without one final "." or "!", or undefined when it is not plain ASCII, is quoted or is a block quote. */
-export function typedWords(text: string): string | undefined {
-  const reply = text.trim();
-  if (!/^[\x20-\x7e]+$/.test(reply) || quoteMarks.test(reply) || reply.startsWith(">")) return undefined;
-  return reply.replace(/[.!]$/, "").replace(/\s+/g, " ").trim().toLowerCase();
+/** A typed reply with ASCII capitals in lower case, single spaces and without one final "." or "!". Only A-Z fold, so a sign such as the Kelvin K never turns into a letter. */
+export function typedWords(text: string): string {
+  return text.trim().replace(/[.!]$/, "").replace(/\s+/g, " ").trim().replace(/[A-Z]/g, (letter) => letter.toLowerCase());
 }
 
 /**
- * The option a typed reply chooses, in the option's own words, or undefined. The reply is the whole option in plain
- * ASCII, any case and spacing, with at most one final "." or "!"; "yes" counts only where yes is given. A quoted reply,
- * a block quote and any other words count as nothing.
+ * The option a typed reply chooses, in the option's own words, or undefined. The reply is the whole option, any case
+ * and spacing, with at most one final "." or "!"; "yes" counts only where yes is given. Quote marks, a block quote, a
+ * look-alike letter and any other words make it no option.
  */
 export function typedChoice(text: string, options: string[], yes?: string): string | undefined {
   const words = typedWords(text);
-  if (words === undefined) return undefined;
   if (yes !== undefined && words === "yes") return yes;
   return options.find((option) => option.toLowerCase() === words);
 }
