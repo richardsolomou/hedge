@@ -8,7 +8,7 @@ import { AnswerTaken, appendHeard, appendOnce, decideAlone, hearUser, ledgerHold
 import { fold, gateEngineVersion, keptOwed, refText, tierOf, usersAcceptance, thisMachine, type Decision, type LedgerEvent } from "./decision-ledger.ts";
 import { LedgerUnavailable } from "./decision-store.ts";
 import { autonomyOf, gradeOf, type Grade } from "./proof-autonomy.ts";
-import { NoMode, rememberingThreads, t3Threads, type Mode, type Modes, type ReadThreads } from "./mode.ts";
+import { commandT3, NoMode, rememberingThreads, t3Threads, type Mode, type Modes, type ReadThreads } from "./mode.ts";
 import { ciOf, readComment, readPullRequest, restJson, runIn, type PullRequest } from "./pr-ci.ts";
 import { isCommitSha } from "./proof-end-table.ts";
 import { askModel, family, isQuotaExhausted, otherFamily, modelLabel, quotaExitCode, readRubric, reviewerRow, sessionFamily, skillReferences, verifyRow, type Family, type Usage } from "./proof-models.ts";
@@ -1461,7 +1461,7 @@ export async function proofCommand(args: string[], context: ProofContext): Promi
   const own = split < 0 ? args : args.slice(0, split);
   if (own.includes("--help") || own.includes("-h")) { context.print(help(name, command)); return 0; }
   const json = own.includes("--json");
-  const threads = rememberingThreads(context.threads ?? t3Threads(context.home));
+  const threads = rememberingThreads(context.threads ?? t3Threads(context.home, commandT3));
   const modes = modesOf({ ...context, threads });
   const execute = () => {
     if (split >= 0 && !command.takesCommand) throw usageError(name, "Unknown option --");

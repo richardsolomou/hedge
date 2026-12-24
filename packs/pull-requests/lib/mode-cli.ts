@@ -1,7 +1,7 @@
 import { appendHeard, answeredAt, heardInThread, ledgerOf, type DecisionContext } from "./decision-cli.ts";
 import { runIn } from "./pr-ci.ts";
 import { isScope, sameThread, thisMachine, type ModeGrant, type RepoGrant } from "./decision-ledger.ts";
-import { askedFor, chainOf, covers, grantedBy, grantFor, grantOf, isMode, isRepoGrant, modeChoices, modeLabel, modeLine, modeQuestion, modes, newerGrant, NoMode, readModeLedger, newestRepoGrants, rememberingThreads, repoAskedFor, repoFullDisclosure, repoModeQuestion, repoQuestionStart, disclosesFull, slackStartOf, stricter, t3Threads, threadMode, threadModeOf, type Mode, type ReadThreads } from "./mode.ts";
+import { askedFor, chainOf, covers, grantedBy, grantFor, grantOf, isMode, isRepoGrant, modeChoices, modeLabel, modeLine, modeQuestion, modes, newerGrant, NoMode, readModeLedger, newestRepoGrants, rememberingThreads, repoAskedFor, repoFullDisclosure, repoModeQuestion, repoQuestionStart, disclosesFull, slackStartOf, stricter, commandT3, t3Threads, threadMode, threadModeOf, type Mode, type ReadThreads } from "./mode.ts";
 
 export type ModeContext = DecisionContext & { threads?: ReadThreads; repository?: () => string | undefined };
 
@@ -63,7 +63,7 @@ function parse(args: string[], valued: string[]): Parsed {
   return parsed;
 }
 
-const threadsOf = (context: ModeContext) => context.threads ?? t3Threads(context.home);
+const threadsOf = (context: ModeContext) => context.threads ?? t3Threads(context.home, commandT3);
 
 function checkoutRepository(context: ModeContext) {
   if (context.repository) return context.repository();
