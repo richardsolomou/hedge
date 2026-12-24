@@ -9,6 +9,7 @@ import { fold, ledgerPath, localLedger, sameThread, type LedgerEvent, type ModeG
 import { modeCommand } from "./mode-cli.ts";
 import { modeQuestion, type Mode } from "./mode.ts";
 import type { ThreadWord } from "./proof-answers.ts";
+import { typeTheAnswer } from "./proof.ts";
 import { checkout, cleanFixtures, graded, heldText, layer, missingAt, settings, type Checkout, type Target } from "./proof-testing.ts";
 
 afterEach(cleanFixtures);
@@ -138,7 +139,7 @@ const ceilingMode = (text: string) => !text.startsWith(ceilingPrefix) ? undefine
 const gapQuestion = ({ repository, pr }: Target) => `Accept the prod-shape gap? ${repository}#${pr}: ${reason}`;
 const decideGap = (target: Target) => `Decide the gap yourself: run hedge decision record --mark 🤖 --class proof-gap --kind prod-shape --pr ${target.repository}#${target.pr} --question '${gapQuestion(target)}' --answer 'Accept the gap' --rejected 'Keep the gap open' --reason '<your reason>'. Keep the gap open while the proof can still run. It lands in the ledger as a 🤖 proof-gap decision, and the user reads it in hedge decision report, under Decisions.`;
 const supervisedRefused = ({ repository, pr }: Target) => `${repository}#${pr}: the thread runs in mode supervised (hedge mode show), where an agent decides nothing alone. Ask the user with your question tool`;
-const askGap = (target: Target) => `Ask the user with your question tool. Question: "${gapQuestion(target)}" Options: "Accept the gap", "Keep the gap open". When they choose "Accept the gap", run hedge decision record --mark 👤 --class proof-gap --kind prod-shape --pr ${target.repository}#${target.pr}`;
+const askGap = (target: Target) => `Ask the user with your question tool. Question: "${gapQuestion(target)}" Options: "Accept the gap", "Keep the gap open". When they choose "Accept the gap", run hedge decision record --mark 👤 --class proof-gap --kind prod-shape --pr ${target.repository}#${target.pr}. ${typeTheAnswer}`;
 
 const recordedIn = async (home: string, target: Target) => fold(await localLedger(home).read()).some((decision) => !decision.voided && decision.mark === "🤖" && decision.effect === "accept" && decision.question === gapQuestion(target) && decision.scope.prs.includes(`${target.repository}#${target.pr}`) && decision.scope.kinds?.includes("prod-shape")) ? "recorded" : "exit 0 without an accepted gap in the ledger";
 
