@@ -158,8 +158,8 @@ test("a singular command falls back to the last line when it names one of the op
 
 test("GitHub's answer for many numbers separates a PR, an issue, a missing number and a repository it cannot show", async () => {
   // Captured from gh api graphql, with the names and shas replaced. gh exits 1 on the missing ones and still prints the rest.
-  const stdout = JSON.stringify({ data: { r0: { it: { __typename: "PullRequest", createdAt: at(0), closedAt: null, headRefOid: head } }, r1: { it: { __typename: "PullRequest", createdAt: at(0), closedAt: at(3), headRefOid: nextHead } }, r2: { it: { __typename: "Issue" } }, r3: { it: null }, r4: null }, errors: [{ type: "NOT_FOUND", path: ["r3", "it"] }, { type: "NOT_FOUND", path: ["r4"] }] });
-  const refs = [42, 41, 9, 999, 1].map((pr) => ({ repository: pr === 1 ? "example/secret" : "example/product", pr }));
+  const stdout = JSON.stringify({ data: { r0: { it: { __typename: "PullRequest", createdAt: at(0), closedAt: null, headRefOid: head } }, r1: { it: { __typename: "PullRequest", createdAt: at(0), closedAt: at(3), headRefOid: nextHead } }, r2: { it: { __typename: "Issue" } }, r3: { it: null }, r4: null, r5: { it: null } }, errors: [{ type: "FORBIDDEN", path: ["r5", "it"] }, { type: "NOT_FOUND", path: ["r3", "it"] }, { type: "NOT_FOUND", path: ["r4"] }] });
+  const refs = [42, 41, 9, 999, 1, 77].map((pr) => ({ repository: pr === 1 ? "example/secret" : "example/product", pr }));
   const asked: string[][] = [];
   const read = await readPullStates(refs, (command) => { asked.push(command); return { code: 1, stdout, stderr: "gh: Could not resolve" }; });
   expect(Object.fromEntries(read)).toEqual({ [ref]: { createdAt: at(0), head }, "example/product#41": { createdAt: at(0), closedAt: at(3), head: nextHead }, "example/product#9": "none", "example/product#999": "none" });
@@ -241,7 +241,8 @@ test("typed merge #n in a supervised thread is recorded and the real hook lets t
   expect(refusal).toContain(`\`hedge decision record --mark 👤 --class merge --pr ${ref} --words '<date> "<their whole message>"'\`, then merge, and ask no card.`);
   hear(pr, [typed("merge #42")]);
   expect(await merging(pr)).toBeDefined();
-  expect(await recordMerge(pr, "merge #42")).toBe("ok");
+  const printed = await pr.decide("record", "--mark", "👤", "--class", "merge", "--pr", ref, "--words", quote("merge #42"));
+  expect(printed.output).toContain("typed in thread mcp:thread-1: ask no card.");
   expect(ledgerDecisions(pr).at(-1)).toMatchObject({ class: "merge", mark: "👤", answer: quote("merge #42"), scope: { prs: [ref] }, where: { thread: "mcp:thread-1", message: "m-5", typed: true } });
   expect(await merging(pr)).toBeUndefined();
   expect(await merging(pr, { head: nextHead })).toContain("`hedge proof gate` has not passed at the head");
@@ -367,7 +368,9 @@ test("a Keep it open newer than the word holds the merge, and an older one gives
   decided(pr, { id: "d-old", at: at(2), answer: quote("Keep it open") });
   expect(await merging(pr)).toBeUndefined();
   decided(pr, { id: "d-new", at: at(9), answer: quote("Keep it open"), where: { thread: "thread-1", message: "card:1", machine: "box" } });
-  expect(await merging(pr)).toContain('chose "Keep it open"');
+  const refusal = await merging(pr);
+  expect(refusal).toContain('chose "Keep it open"');
+  expect(refusal).toContain("or a newer merge command they typed here lifts that. If the person who runs this machine typed a merge command");
 });
 
 test("a typed word counts for a dream PR as the card does, while a grant from another thread does not", async () => {
@@ -442,6 +445,8 @@ test("the gate's GitHub reader asks for the last close only, and refuses when it
   expect(await io(answer([{ createdAt: at(3) }]), calls).closedAt!("example/product", 42)).toBe(Date.parse(at(3)));
   expect(calls[0]!.join(" ")).toMatch(/^graphql .*timelineItems\(last: 1, itemTypes: \[CLOSED_EVENT\]\).* owner=example -f name=product -F number=42$/);
   expect(await io(answer([])).closedAt!("example/product", 42)).toBeUndefined();
+  const pull = { head: { sha: head, ref: "fix" }, base: { ref: "main", repo: { default_branch: "main" } }, state: "open", created_at: at(0) };
+  expect(await io(pull).pull("example/product", 42)).toMatchObject({ head, open: true, createdAt: at(0) });
   for (const unreadable of [undefined, { data: { repository: null } }]) await expect(io(unreadable).closedAt!("example/product", 42)).rejects.toThrow("cannot read when");
 });
 
@@ -496,6 +501,10 @@ test("a queued command without its time counts only when the user said nothing e
     hear(pr, [...working, waiting("mode full")]);
     expect(await setMode(pr, "full", "mode full")).toBe("ok");
   }
+  const late = await supervised();
+  hear(late, [...working, queued("merge #42", 9)], thread, ranAt(9, 11));
+  expect(await recordMerge(late, "merge #42")).toBe("ok");
+  expect(ledgerDecisions(late).at(-1)!.at).toBe(at(1));
 });
 
 test("a steer mid-turn is taken back by a message queued after it, though T3 gives no time for that one", async () => {
@@ -522,6 +531,13 @@ test("a later card answer ends an unrecorded command, unless it is the same choi
   expect(await setMode(pr, "full", "mode full")).toBe("ok");
   hear(pr, [typed("merge #42"), card("Merge (Recommended)", 6)]);
   expect(await recordMerge(pr, "merge #42")).toBe("ok");
+});
+
+test("--message names the typed switch among the user's other messages", async () => {
+  const pr = await checkout();
+  hear(pr, [typed("mode auto", {}, 2), typed("mode full", {}, 5)]);
+  expect(await setMode(pr, "full", "mode full", "--message", "m-5")).toBe("ok");
+  expect(await shownMode(pr)).toBe("Mode: Full");
 });
 
 test("a typed switch is stored in the form every engine reads, with the user's own text beside it", async () => {
