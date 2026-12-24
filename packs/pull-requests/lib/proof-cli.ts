@@ -101,8 +101,10 @@ gave it (quote the full label when it ends with " (Recommended)"), for example
 one (T3CODE_THREAD_ID). The user's own message counts too, in every mode, when it is only a request such as "run one
 more round for owner/repo#12", "please run another review round on #12" or the PR's URL, with an optional full stop:
 typed by them in this thread on this machine, with nothing attached, after the PR's last finished round, once. #12
-alone counts only for the repository of this checkout, as Git reads it, never as --repo names it. In mode auto and mode
-full it does not count right after your message that asks the round question. Any other typed message, a refusal, or a
+alone counts only for the repository of this checkout, as Git reads it, never as --repo names it. When this thread or
+the one --thread names runs mode auto or mode full, it does not count after your messages since the user's previous one
+ask the round question, however long they are. When the user typed such a request, run this command with it at once
+and ask no card. Any other typed message, a refusal, or a
 general rule, such as "ship everything autonomously", does not answer a round. The question names the PR, and an answer to the question of another PR does not count. The
 answer lands in the decision ledger as a 👤 review decision; one answer records one decision and starts one round.
 The round keeps the decision. List decisions with hedge decision list.
@@ -1382,8 +1384,11 @@ async function decisionOf(options: Map<string, string>, head: ProofIdentity, con
   // A typed request may name the PR by number only for the checkout's own repository: read it from Git, never from --repo.
   // Its last finished round spans every store the read cap counts, so a round recorded under another spelling counts too.
   const finished = (await allFinishedReviews(context.home, head)).at(-1)?.finishedAt;
-  const facts = { mode: await mode(), checkout: checkoutRepository({ cwd: context.cwd, env: context.env }), lastRound: finished === undefined ? undefined : Number(finished / 1_000_000n) };
-  const decision = await hearUser({ class: "review", prs: [head], mark: "👤", words, thread: options.get("--thread"), fits: (heard) => requireRoundChoice(heard, head, facts) }, context, ledgerOf(context));
+  // The check for the agent's round question applies when either thread, this one or the one --thread names, runs auto or full.
+  const named = options.get("--thread");
+  const modes = [await mode(), ...named ? [(await modesOf({ ...context, modes: undefined, env: { ...context.env, T3CODE_THREAD_ID: named } })(head.repository)).mode] : []];
+  const facts = { mode: modes.find((each) => each !== "supervised") ?? modes[0]!, checkout: checkoutRepository({ cwd: context.cwd, env: context.env }), lastRound: finished === undefined ? undefined : Number(finished / 1_000_000n) };
+  const decision = await hearUser({ class: "review", prs: [head], mark: "👤", words, thread: named, fits: (heard) => requireRoundChoice(heard, head, facts) }, context, ledgerOf(context));
   return { mode, decision };
 }
 

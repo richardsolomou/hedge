@@ -42,8 +42,8 @@ type ThreadHead = { linkOrigin?: unknown } | null | undefined;
 type BoundedThread = { projection: { visibleTurnItems: TurnItem[]; thread?: ThreadHead }; historyCursor: string | null; hasMoreHistory: boolean };
 type HistoryPage = { items: TurnItem[]; nextCursor: string | null; hasMoreHistory: boolean };
 
-/** here: the user typed it in this thread on this machine, with nothing attached (typedHere). */
-export type ThreadWord = { thread: string; id: string; text: string; answered: string; at: string; source: "question" | "typed"; here?: true };
+/** here: the user typed it in this thread on this machine, with nothing attached (typedHere); said: then all the agent wrote since the user's previous typed message, uncut. */
+export type ThreadWord = { thread: string; id: string; text: string; answered: string; at: string; source: "question" | "typed"; here?: true; said?: string };
 
 export function readSnapshots(client: T3Client): Promise<[ShellSnapshot, ShellSnapshot]> {
   return Promise.all([client.getShell<ShellSnapshot>(), client.call<ShellSnapshot>("orchestration.getArchivedShellSnapshot", {})]);
@@ -144,10 +144,14 @@ export async function readThreadWords(client: T3HttpClient, value: string, state
   const items = await readTurnItems(client, threadId, (_oldest, _page, read) => !latestOnly || !read.some(userWordAt), (head) => { thread = head; });
   const words: ThreadWord[] = [];
   let lastAssistant = "";
+  let said = "";
   for (const turn of items) {
     const { item } = turn;
-    if (item.type === "assistant_message" && item.text) lastAssistant = item.text;
-    if (typedByUser(item) && item.text) words.push({ thread: threadId, id: item.messageId ?? item.id ?? "", text: item.text, answered: lastAssistant.slice(0, answeredCap), at: item.updatedAt ?? item.startedAt, source: "typed", ...typedHere(turn, thread) ? { here: true as const } : {} });
+    if (item.type === "assistant_message" && item.text) { lastAssistant = item.text; said += `${item.text}\n`; }
+    if (typedByUser(item) && item.text) {
+      words.push({ thread: threadId, id: item.messageId ?? item.id ?? "", text: item.text, answered: lastAssistant.slice(0, answeredCap), at: item.updatedAt ?? item.startedAt, source: "typed", ...typedHere(turn, thread) ? { here: true as const, said } : {} });
+      said = "";
+    }
     const answer = answerOf(item);
     Object.entries(answer?.answers ?? {}).forEach(([question, text], index) => words.push({
       thread: threadId, id: `${item.id}:${index}`, text: resolveAnswerText(item.questions, question, text), answered: (answer!.questionTextById[question] ?? question).slice(0, answeredCap), at: item.updatedAt ?? item.startedAt, source: "question",

@@ -302,7 +302,7 @@ export async function hearUser(input: Hearing, context: DecisionContext, ledger:
 }
 
 async function refuseSlackStart(context: DecisionContext, thread: string) {
-  const slack = await startedFromSlack(context.home, thread, context.threads ?? t3Threads(context.home)).catch((error: Error) => error);
+  const slack = await startedFromSlack(context.home, thread, context.threads ?? t3Threads(context.home, commandT3)).catch((error: Error) => error);
   if (slack instanceof Error) throw new Error(`Hedge cannot tell whether Slack started thread ${thread} (${slack.message}), so a typed message does not count. Ask the user with your question tool`);
   if (slack) throw new Error(`Slack started thread ${thread} or a thread above it, so a typed message never counts there. Ask the user with your question tool`);
 }
@@ -324,7 +324,7 @@ export function answeredAt(word: ThreadWord) {
   return iso;
 }
 
-const heardAnswer = (word: ThreadWord): HeardAnswer => ({ thread: word.thread, message: word.id, words: word.text, answered: word.answered, at: word.at, source: word.source, ...word.here ? { here: true } : {} });
+const heardAnswer = (word: ThreadWord): HeardAnswer => ({ thread: word.thread, message: word.id, words: word.text, answered: word.answered, at: word.at, source: word.source, ...word.here ? { here: true, said: word.said } : {} });
 
 function candidates(answers: ThreadWord[], { words, message, prs, kinds = [] }: Hearing, thread: string): ThreadWord[] {
   if (message !== undefined) {

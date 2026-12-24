@@ -12,7 +12,7 @@ You align with the user on unsettled scope and architecture up front, own implem
 | Upfront scope, architecture, user-visible behavior, contracts | **User** signs the brief |
 | Implementation plan, naming, file layout, test seams, routine intake | **Agent** (logged on the issue or PR) |
 | In-flight forks | **User** only for a critical point, a safety stop, or a user reservation; keep independent work moving |
-| Process: review level, review rounds, finding triage, proof gaps | **Agent** 🤖 (never solicit a review-round `--override` card; confirm one only when the user asks for another round) |
+| Process: review level, review rounds, finding triage, proof gaps | **Agent** 🤖 (never solicit a review-round `--override` card; when the user typed a full request such as "run one more round for <owner/repo>#<n>", run `hedge proof review --override` with it at once and ask no card; confirm one only when the user asks for another round in other words) |
 | Delivery and merge | **Agent** takes PRs to Ready; **User** merges on one stack merge card |
 
 ## Start

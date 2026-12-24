@@ -21,12 +21,12 @@ const typed = (text: string, fields: Partial<Item> = {}, visibility: string | nu
 const thread = { id: "mcp:thread-1" };
 
 // Hedge's own T3 reader over a T3-shaped bounded thread, as hedge proof review reads it.
-function hear(pr: Checkout, items: TurnItem[], projectionThread: object | null = thread) {
+function hear(pr: Checkout, items: TurnItem[], projectionThread: object | null = thread, id = "thread-1") {
   const client = {
-    getShell: async () => ({ projects: [], threads: [thread] }), call: async () => ({ projects: [], threads: [] }),
+    getShell: async () => ({ projects: [], threads: [thread, { id: "mcp:thread-2" }] }), call: async () => ({ projects: [], threads: [] }),
     get: async () => ({ projection: { visibleTurnItems: items, ...projectionThread ? { thread: projectionThread } : {} }, historyCursor: null, hasMoreHistory: false }),
   };
-  pr.reader.words = () => readThreadWords(client as never, "thread-1", join(pr.home, "no-state.sqlite"));
+  pr.reader.words = () => readThreadWords(client as never, id, join(pr.home, "no-state.sqlite"));
 }
 
 // A PR at its cap: review level low allows two reads, and both finished.
@@ -60,7 +60,9 @@ test("the request is the whole message: please, another, review and on are allow
 test("the user's own request starts one round past the cap in every mode, needs no question before it, and is stored as a 👤 review decision", async () => {
   for (const mode of ["supervised", "auto", "full"] as const) {
     const { pr, head } = await atCap(mode);
-    expect((await settle(pr.hedge("review-start", "--scope", "fixes", "--base", head))).code).not.toBe(0);
+    const cap = await settle(pr.hedge("review-start", "--scope", "fixes", "--base", head));
+    expect(cap.code).not.toBe(0);
+    expect(cap.output).toContain(`When the user already typed "run one more round for ${ref}", run this command again at once with --override '<date> "<their words>"' and ask no card.`);
     hear(pr, [said("Round 2 is clean."), typed(request)]);
     expect((await override(pr, head, request)).code).toBe(0);
     expect(started(pr)).toBe(true);
@@ -180,6 +182,45 @@ test("the last finished round spans every store the read cap counts: a later rou
   hear(pr, [typed(request, {}, "local", at(2 * hour))]);
   expect((await override(pr, head, request)).code).toBe(1);
   expect(started(pr)).toBe(false);
+}, 120_000);
+
+const question = `Run one more review round? ${ref}`;
+const context = "Here is what the read found. ".repeat(110);
+
+test("in mode auto and mode full the agent's round question blocks the request anywhere in what it wrote since the user's last message, however long; a long message without it does not", async () => {
+  for (const mode of ["auto", "full"] as const) {
+    const { pr, head } = await atCap(mode);
+    for (const items of [[said(`${context}${question}`)], [said(question), said("Waiting for you.")]]) {
+      hear(pr, [...items, typed(request)]);
+      const run = await override(pr, head, request);
+      expect([mode, run.code, started(pr)]).toEqual([mode, 1, false]);
+      expect(run.output).toContain("came right after your message");
+    }
+    hear(pr, [said(question), typed("not now", { messageId: "m-0" }), said(context), typed(request)]);
+    expect((await override(pr, head, request)).code).toBe(0);
+  }
+}, 120_000);
+
+test("the round question check applies when the thread --thread names runs auto or full, and a mode that cannot be read refuses", async () => {
+  const both = async () => [{ id: "thread-1", title: "thread-1", projectId: "product", status: "idle" }, { id: "thread-2", title: "thread-2", projectId: "product", status: "idle" }];
+  const { pr, head } = await atCap("supervised");
+  pr.env.T3CODE_THREAD_ID = "thread-2"; inMode(pr, "full"); pr.env.T3CODE_THREAD_ID = "thread-1";
+  pr.t3.threads = both;
+  hear(pr, [said(question), typed(request)], thread, "thread-2");
+  const asked = await override(pr, head, request, "--thread", "thread-2");
+  expect(asked.code).toBe(1);
+  expect(asked.output).toContain("in mode full, where you never ask for a round");
+  hear(pr, [typed(request)], thread, "thread-2");
+  expect((await override(pr, head, request, "--thread", "thread-2")).code).toBe(0);
+
+  const other = await atCap("supervised");
+  // This thread's mode comes from its own grant; only the mode of thread-2 needs the T3 thread list.
+  other.pr.t3.threads = async () => { throw new Error("T3 is down"); };
+  hear(other.pr, [typed(request)], thread, "thread-2");
+  const unreadable = await override(other.pr, other.head, request, "--thread", "thread-2");
+  expect(unreadable.code).toBe(1);
+  expect(unreadable.output).toStartWith("No mode: the T3 lineage of thread thread-2 could not be read (T3 is down)");
+  expect(started(other.pr)).toBe(false);
 }, 120_000);
 
 test("the same words never count for a merge, a gap, a level or a mode", async () => {

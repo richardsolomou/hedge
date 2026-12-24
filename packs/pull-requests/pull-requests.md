@@ -40,6 +40,7 @@ Show me a comment before you post it as `pull-requests.commentApproval` says: `p
 Follow `hedge proof respond --help` for triage and `hedge proof review --help` for the current limits. Follow refusals. Never recreate a PR or split a small fix into a stack to reset the budget.
 
 - **Supervised** asks only the override questions the refusal names, under the conditions it gives. Ask before cutting scope.
+- **A typed round request, in every mode.** When the user typed a full request such as "run one more round for <owner/repo>#<n>", run `hedge proof review --override` with it at once and ask no card.
 - **Auto and Full** set a higher level when step 3 requires it with `hedge proof level set <level> --reason '<why>'`. Do not solicit overrides. At the cap, cut scope, revert unread work or record eligible non-blocking issues.
 - **Closing read in Auto and Full.** For a blocker fix and its test, run `hedge proof review --scope final --base <last-reviewed-sha>` on the original branch before pushing. This also works on existing PRs after an upgrade. Leave a late review bot finding open until you push the verified fix. A HOLD ends the read. When the refusal asks for one correction, commit it on top of the rejected patch. Run the same command in the same mode with the original base. Both reviewers must verify the full patch against the original evidence and the objection. See `hedge proof review --help` for eligibility and retries. If a blocker remains, Auto holds the PR and reports the reason. Full closes the PR and files a follow-up.
 

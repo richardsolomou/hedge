@@ -261,8 +261,9 @@ const paidConflictRead = (stoppedAt: string) => `HEAD holds a merge of the base 
 const fixesUnread = (limits: ReadLimits, latest: string): Stop => ({ lead: `${budgetLead(limits)}, and no read checks the production changes since ${short(latest)}.`, next: `${revertSince(latest)} When a merge of the base holds them, such as a conflict resolution, a revert cannot reach them, and the PR stays held until a read checks them. ${knownIssuesStep}` });
 const roundSpent = (limits: ReadLimits): Stop => ({ lead: `${budgetLead(limits)}.`, next: `No Known issues item stands in for an unreviewed production change; revert only unread production commits. ${knownIssuesStep}` });
 const roundCard = (identity: ProofIdentity, lead: string) => `Question: "${roundQuestion} ${cardLabel(identity)}: ${lead}" Options: "${runOption}", "${stopOption}". When they choose "${runOption}", run this command again with --override '<date> "<their full option label>"' (such as '${runOption}', including " (Recommended)" if present).`;
-const askUser = (identity: ProofIdentity, { lead, next }: Stop) => `${lead} Stop here, or ask the user for one --override read instead of closing and recreating the PR. ${roundCard(identity, lead)} When they choose "${stopOption}": ${next}`;
-const capReached = (identity: ProofIdentity, { lead, next }: Stop, mode: Mode) => `${lead} No agent read runs past the cap in mode ${mode} (hedge mode show). ${next} Do not ask the user for another round: a refusal at the cap is a stop, and an open blocker holds the merge. Only the user's --override runs one: when the user asks for it, confirm it with your question tool. ${roundCard(identity, lead)}`;
+const typedRequest = (identity: ProofIdentity) => `When the user already typed "run one more round for ${identity.repository}#${identity.pr}", run this command again at once with --override '<date> "<their words>"' and ask no card.`;
+const askUser = (identity: ProofIdentity, { lead, next }: Stop) => `${lead} Stop here, or ask the user for one --override read instead of closing and recreating the PR. ${typedRequest(identity)} Ask the card only when you raise it yourself: ${roundCard(identity, lead)} When they choose "${stopOption}": ${next}`;
+const capReached = (identity: ProofIdentity, { lead, next }: Stop, mode: Mode) => `${lead} No agent read runs past the cap in mode ${mode} (hedge mode show). ${next} Do not ask the user for another round: a refusal at the cap is a stop, and an open blocker holds the merge. Only the user's --override runs one. ${typedRequest(identity)} When they ask for it in other words, confirm it with your question tool. ${roundCard(identity, lead)}`;
 const endWithoutUser = `When a blocker stays open, end the PR without the user: close it with a comment that names each open blocker, keep its branch, and file a follow-up issue that links both and says the work goes on by reopening this PR, never by a new one. Name the closed PR in the final report. Ask the user nothing: no round card, no override card, no question.`;
 export const closingStop = (mode: "auto" | "full") => mode === "full" ? endWithoutUser : "Hold the PR and report the blocker. Do not ask for another round.";
 
@@ -291,7 +292,7 @@ async function permitReview(identity: ProofIdentity, { spent, stop, counts, deci
   const refusal = "retry" in closed
     ? `${stop.lead} Auto and Full share one closing read. ${closed.retry}`
     : mode === "full"
-      ? `${stop.lead} No agent read runs past the cap in mode full (hedge mode show). No closing read runs: ${closed.stop}. ${stop.next} ${closingStop(mode)}`
+      ? `${stop.lead} No agent read runs past the cap in mode full (hedge mode show). No closing read runs: ${closed.stop}. ${stop.next} ${closingStop(mode)} ${typedRequest(identity)}`
       : `${capReached(identity, stop, mode)} No closing read runs: ${closed.stop}.`;
   throw new Error(`${refusal}\n\n${advice}`);
 }
@@ -620,7 +621,7 @@ function typedRoundRequest(answer: HeardAnswer, ref: PrRef, facts: RoundFacts, a
   if (!answer.here) throw new Error(`"${answer.words}" counts only as a message the user typed in this thread on this machine, with nothing attached, not one relayed, delegated, scheduled, inherited or moved here. ${ask}`);
   if (request === "bare" && facts.checkout?.toLowerCase() !== ref.repository.toLowerCase()) throw new Error(`"${answer.words}" names the PR by its number alone, which counts only for this checkout's own repository (${facts.checkout ?? "unreadable from Git"}), not ${ref.repository}. Ask the user to name ${ref.repository}#${ref.pr} in full`);
   if (facts.lastRound === undefined || !(Date.parse(answer.at) > facts.lastRound)) throw new Error(`"${answer.words}" counts only when typed after the PR's last finished round, and this message is older or the PR has none. Run the reads the budget allows first`);
-  if (facts.mode !== "supervised" && normalized(answer.answered).includes(normalized(roundQuestion))) throw new Error(`"${answer.words}" came right after your message that asks "${roundQuestion}", and this thread runs ${ref.repository} in mode ${facts.mode}, where you never ask for a round: it does not count. Decide within the caps, or stop`);
+  if (facts.mode !== "supervised" && normalized(answer.said ?? answer.answered).includes(normalized(roundQuestion))) throw new Error(`"${answer.words}" came right after your message that asks "${roundQuestion}", and this thread runs ${ref.repository} in mode ${facts.mode}, where you never ask for a round: it does not count. Decide within the caps, or stop`);
   return { question: `The user's typed request for one more review round of ${ref.repository}#${ref.pr}` };
 }
 

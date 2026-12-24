@@ -3,7 +3,7 @@ import { t3StatePath } from "../../base/lib/prune.ts";
 import { hookT3, retryT3Timeout, type T3Clock } from "./mode.ts";
 
 export type { ThreadWord };
-export type HeardAnswer = { thread: string; message: string; words: string; answered: string; at: string; source: ThreadWord["source"]; here?: true };
+export type HeardAnswer = { thread: string; message: string; words: string; answered: string; at: string; source: ThreadWord["source"]; here?: true; said?: string };
 export type ThreadWords = (thread: string) => Promise<ThreadWord[]>;
 
 export { normalized } from "./decision-ledger.ts";
