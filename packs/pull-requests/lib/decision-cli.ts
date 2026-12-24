@@ -1,13 +1,13 @@
 import { heldName, mergeCardOf, mergePrompt } from "./merge-card-question.ts";
 import { askedLast } from "../../base/lib/t3/index.ts";
-import { asksHedgeQuestion, choseOption, mergeCardIn, storedCard, typedChoice, typedGapKinds } from "./pr-card.ts";
+import { asksHedgeQuestion, choseOption, mergeCardIn, storedCard, typedChoice } from "./pr-card.ts";
 import { normalized, t3ThreadWords, type HeardAnswer, type ThreadWord, type ThreadWords } from "./proof-answers.ts";
 import { renderReport } from "./decision-report.ts";
 import { ledgerMigrated, migrateLedger } from "./decision-migrate.ts";
 import { decisionLedger } from "./decision-store.ts";
 import { laneSecretLines } from "../../hub/lib/secret-lane-source.ts";
 import { readPullRequest, runIn } from "./pr-ci.ts";
-import { acceptGapOption, gapKind, refuseInstructionQuote, roundQuestion, runOption, stopOption, usedAnswer } from "./proof.ts";
+import { acceptGapOption, currentGapReason, gapKind, gapQuestion, refuseInstructionQuote, roundQuestion, runOption, stopOption, usedAnswer } from "./proof.ts";
 import { commandModes, startedFromSlack, t3Threads, type Modes, type ReadThreads } from "./mode.ts";
 import {
   answerUse, sameThread, askClasses, gateOverride, keepOpenChoice, isTime, keptOpen, keptOpenSince, mergeCardChoice, mergeCardCondition, overrideChoice, covers, decisionLine, fold, isUsers, live, messageKey, namesKind, namesPr, prRef, refText, thisMachine, tierOf,
@@ -45,13 +45,15 @@ in the T3 thread whose question names each --pr and each --kind: after they answ
 check the answer in the printed line. When it refuses that answer, it says how to list the ids for --message. --message takes an earlier answer by its id. --words quotes the words of an
 answer, with the date they gave it. --thread defaults to this T3 thread (T3CODE_THREAD_ID). Answers to a
 question tool in the T3 app count. A message the user typed in the T3 app counts only for a merge card, an accepted
-proof gap, a review round (hedge proof review --help) and a review level, and only when it comes right after your
-message whose last line is Hedge's question, with no other question mark in your turn and nothing between, such as a
-card, an approval or a plan. The typed words are the card's own option: "Merge" or "Keep it open" for a merge card,
-never "yes"; "Accept the gap" or "yes" for "Accept the <kind> gap? <owner/repo>#<n>", with the reason on a line above
-it; low, medium or high for a level. Any case, and one final "." or "!", count. A quoted reply, a relayed message, a
-reply in a thread that Slack started, and a reply Hedge cannot pair with its question count as nothing; ask the card
-then. A typed choice is recorded in the card option's words. Each --pr
+proof gap, a review round (hedge proof review --help) and a review level, and only when it starts a turn right after
+your message whose last line is Hedge's question, with no other question mark or raw HTML in your turn and nothing
+between, such as a card, an approval or a plan. The typed words are the card's own option: "Merge" or "Keep it open"
+for a merge card, never "yes"; "Accept the gap" or "yes" for the question hedge proof gap printed, "Accept the <kind>
+gap? <owner/repo>#<n>: <reason>", word for word with the gap's current reason; low, medium or high for a level. Any
+case, and one final "." or "!", count. A quoted reply, a reply queued or steered into a running turn, a relayed
+message, a message with an attachment, a message a fork shows from its parent or a thread moved here holds from
+another machine, a reply in a thread that Slack started, and a reply Hedge cannot pair with its question count as
+nothing; ask the card then. A typed choice is recorded in the card option's words. Each --pr
 must be named in that question (#n, repo#n, owner/repo#n, a Markdown link or its URL), so one answer covers every PR
 its question named and no other. A card's question is Hedge's question: the PR may be owner/repo#n, a Markdown link
 or its URL, and case, spacing and the final punctuation do not matter; put context in your message before the card. One answer
@@ -277,7 +279,7 @@ const quotes = (text: string) => [...text.matchAll(/["“]([^"”]*)["”]/g)].m
 const isDatedQuote = (text: string) => /\b\d{4}-\d{2}-\d{2}\b/.test(text) && quotes(text).length > 0;
 
 export type Fitted = { question?: string; answer?: string };
-export type Hearing = Scope & { mark: UsersMark; thread?: string; words?: string; message?: string; keepOwed?: boolean; fits?: (answer: HeardAnswer) => Fitted | void; takesTyped?: boolean };
+export type Hearing = Scope & { mark: UsersMark; thread?: string; words?: string; message?: string; keepOwed?: boolean; fits?: (answer: HeardAnswer, word: ThreadWord) => Fitted | void; takesTyped?: boolean };
 
 /** Whether a typed reply can answer this record: a merge card, an accepted proof gap, or a round or level that its command takes typed. */
 const typedCounts = ({ class: decisionClass, kinds, keepOwed, takesTyped }: Hearing) =>
@@ -305,11 +307,14 @@ export async function hearUser(input: Hearing, context: DecisionContext, ledger:
   for (const word of tried) {
     const heard = heardAnswer(word);
     try {
-      const { question, condition, answer } = fits(heard, input, events);
+      const { question, condition, answer } = fits(heard, input, events, word, context.home);
       if (heard.source !== "question") await refuseSlackStart(context, thread);
       const where = { thread: word.thread, message: word.id, machine: thisMachine(context.env) };
       const earlier = answerUse(events, messageKey(where));
       if (earlier) { used ??= withNewer(alreadyUsed(earlier), refusals); continue; }
+      // A fork or a copy of a thread shows the same typed message under another thread id: it is still one answer.
+      const copied = heard.source === "question" ? undefined : fold(events).find((decision) => decision.where.message === word.id && decision.where.thread !== word.thread);
+      if (copied) { used ??= withNewer(alreadyRecorded(copied.id), refusals); continue; }
       const usedOn = await usedAnswer(context.home, heard);
       if (usedOn) { used ??= withNewer(new Error(usedOn), refusals); continue; }
       const at = answeredAt(word);
@@ -361,8 +366,8 @@ function candidates(answers: ThreadWord[], input: Hearing, thread: string): Thre
   return [latest];
 }
 
-function fits(heard: HeardAnswer, input: Hearing, events: LedgerEvent[]): { question: string; condition?: string; answer?: string } {
-  const own = input.fits?.(heard) as Fitted | undefined;
+function fits(heard: HeardAnswer, input: Hearing, events: LedgerEvent[], word: ThreadWord, home: string): { question: string; condition?: string; answer?: string } {
+  const own = input.fits?.(heard, word) as Fitted | undefined;
   const typed = heard.source !== "question";
   if (typed && !typedCounts(input)) throw new Error(`"${heard.words}" is a message the user typed. Only their answer to your question tool counts here; a typed reply counts only for a merge card, an accepted proof gap, a review round and a review level: ask them with it and name each PR in the question`);
   if (typed && !own?.question && heard.answered === "") throw new Error(`"${heard.words}" is a message the user typed, and it comes right after no question of Hedge's: a typed reply counts only right after your message whose last line is Hedge's question, with no other question mark in your turn and nothing between, such as a card. Ask them with your question tool`);
@@ -376,19 +381,22 @@ function fits(heard: HeardAnswer, input: Hearing, events: LedgerEvent[]): { ques
   if (merge) return merge;
   if (typed && input.class === "merge") throw new Error(`"${heard.words}" is a message the user typed after "${heard.answered}", which is not the merge card: ask them with your question tool`);
   if (input.class !== "proof-gap" || input.keepOwed) return { question, ...own?.answer ? { answer: own.answer } : {} };
-  if (typed) return typedGap(heard, input);
+  if (typed) return typedGap(heard, input, home);
   const asked = acceptQuestion(input.kinds ?? []);
   if (!acceptsGap(heard.words)) throw new Error(`The user chose "${heard.words}", which does not accept the gap. The gap stays open`);
   if (/^yes\b/.test(normalized(heard.words)) && !normalized(heard.answered).startsWith(normalized(asked))) throw new Error(`The user chose "${heard.words}" to a question that does not ask "${asked}". A plain yes accepts only the question that asks it; the gap stays open. The question: ${heard.answered}`);
   return { question: heard.answered };
 }
 
-function typedGap(heard: HeardAnswer, input: Hearing) {
+function typedGap(heard: HeardAnswer, input: Hearing, home: string) {
   const [ref] = input.prs;
-  const kinds = ref && input.prs.length === 1 ? typedGapKinds(heard.answered, ref) : undefined;
-  if (!kinds || kinds.toSorted().join() !== (input.kinds ?? []).toSorted().join()) throw new Error(`"${heard.words}" is a message the user typed after "${heard.answered}". A typed reply accepts a gap only right after your message whose last line is "${acceptQuestion(input.kinds ?? [])} <owner/repo>#<n>", with the reason on a line above it, for one PR and exactly these gaps; the gap stays open`);
-  if (typedChoice(heard.words, [acceptGapOption, "Accept the gaps"], "yes") === undefined) throw new Error(`The user typed "${heard.words}", which does not accept the gap. The gap stays open`);
-  return { question: heard.answered, answer: acceptGapOption };
+  const [kind] = input.kinds ?? [];
+  const reason = ref && kind && input.prs.length === 1 && input.kinds?.length === 1 ? currentGapReason(home, ref, kind) : undefined;
+  // Hedge's own question for the gap as it stands now, reason and all, so a reply never accepts a reason that changed since.
+  const asked = reason === undefined ? undefined : gapQuestion({ ...ref!, commit: "" }, kind!, reason);
+  if (asked === undefined || heard.answered.trim() !== asked) throw new Error(`"${heard.words}" is a message the user typed after "${heard.answered}". A typed reply accepts a gap only right after your message whose last line is ${asked ? `"${asked}"` : "the question hedge proof gap printed for one gap of one PR"}, word for word, with the gap's current reason; the gap stays open. Ask the user with your question tool`);
+  if (typedChoice(heard.words, [acceptGapOption], "yes") === undefined) throw new Error(`The user typed "${heard.words}", which does not accept the gap. The gap stays open`);
+  return { question: asked, answer: acceptGapOption };
 }
 
 const acceptQuestion = (kinds: string[]) => `Accept the ${kinds.join(" and ")} ${kinds.length === 1 ? "gap" : "gaps"}?`;

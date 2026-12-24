@@ -15,7 +15,7 @@ const usage = `Usage: hedge thread list [host] [--limit count] [--json]
        hedge thread send [--host host] [--mode auto|queue|steer|restart] <id> [message]
 Without --host, Hedge finds the machine that has the thread. find names that machine and reads nothing of the thread.
 --mode defaults to auto, which starts an idle thread or steers a running turn when it can. On Claude and Codex a steer leaves a pending question card open. Behind a pending card, auto queues a slash command such as /goal, and any message to another provider.
---words prints only the messages a person typed; answered holds the question a typed message answers, or nothing when Hedge cannot pair it. On a linked machine it leaves out answers to question tools and pairs no typed message, as T3 shows no cards there.
+--words prints only the messages a person typed; answered holds the question a typed message answers, or nothing when Hedge cannot pair it; origin and turn mark a message typed in this thread on this machine. On a linked machine it leaves out answers to question tools and pairs no typed message, as T3 shows no cards there.
 The message comes from stdin when you leave it out.`;
 const threadIdPattern = /^[a-zA-Z0-9][a-zA-Z0-9:._%-]{0,511}$/;
 const sendScopes = ["orchestration:read", "orchestration:operate", "access:read"];

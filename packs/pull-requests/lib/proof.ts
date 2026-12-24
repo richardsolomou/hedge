@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { access, link, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, join } from "node:path";
 import { normalized, type HeardAnswer } from "./proof-answers.ts";
@@ -601,26 +601,46 @@ export function askGap(identity: ProofIdentity, kind: string, reason: string, au
   return `Ask the user with your question tool. Question: "${gapQuestion(identity, kind, reason)}" Options: "${acceptGapOption}", "${keepGapOption}". When they choose "${acceptGapOption}", run ${recordGapCommand(identity, kind)}`;
 }
 
-const fullRefs = ({ repository, pr }: PrRef) => [`#${pr}`, `${repository.split("/")[1]}#${pr}`, `${repository}#${pr}`, `https://github.com/${repository}/pull/${pr}`, `[${repository}#${pr}](https://github.com/${repository}/pull/${pr})`].map((text) => text.toLowerCase());
+const lower = (texts: string[]) => texts.map((text) => text.toLowerCase());
+const fullRefs = ({ repository, pr }: PrRef) => lower([`${repository}#${pr}`, `https://github.com/${repository}/pull/${pr}`, `[${repository}#${pr}](https://github.com/${repository}/pull/${pr})`]);
+const bareRefs = ({ repository, pr }: PrRef) => lower([`#${pr}`, `${pr}`, `${repository.split("/")[1]}#${pr}`]);
 
-/** A typed request that names the action and this PR in full, such as "run one more round for owner/repo#12". */
-export function asksRoundInFull(words: string, ref: PrRef) {
-  const request = /^run one more (?:review )?round (?:for|on) (\S+)$/.exec(typedWords(words));
-  return request !== null && fullRefs(ref).includes(request[1]!);
+/**
+ * A typed request for one more round of this PR, such as "run one more round for owner/repo#12" or "please run another
+ * round for #12": "full" when it names the PR with its owner and repository, "bare" when it gives only the number.
+ */
+export function roundRequestFor(words: string, ref: PrRef): "full" | "bare" | undefined {
+  const request = /^(?:please )?run (?:one more|another) (?:review )?round (?:for|on) (\S+)$/.exec(typedWords(words));
+  if (!request) return undefined;
+  return fullRefs(ref).includes(request[1]!) ? "full" : bareRefs(ref).includes(request[1]!) ? "bare" : undefined;
 }
 
-function typedRoundChoice(answer: HeardAnswer, ref: PrRef, mode: Mode, ask: string) {
-  const asked = isRoundCardFor(answer.answered, ref, true);
-  if (asked && mode !== "supervised") throw new Error(`"${answer.words}" is a message the user typed right after a round question in your message, and this thread runs ${ref.repository} in mode ${mode}, where you never ask the round question: their reply does not count. Decide the round yourself within the caps, or stop`);
-  if (asksRoundInFull(answer.words, ref)) return { question: `${roundQuestion} ${refText(ref)}`, answer: runOption };
-  if (!asked) throw new Error(`"${answer.words}" is a message the user typed. It counts only as a request that names the action and the PR in full, such as "run one more round for ${refText(ref)}", or, in mode supervised, right after your message whose last line is "${roundQuestion} ${cardLabel(ref)}", with the reason on a line above it. ${ask}`);
+/** What Hedge knows of a typed round reply beyond its words: see ThreadWord, and the checkout a bare number may name. */
+export type RoundFacts = { origin?: "turn" | "steer"; turn?: string; checkout?: string; lastRound?: string };
+
+// Hedge's round question in any form: the paired line, or anywhere in the agent's turn before the reply.
+const asksRound = (text: string) => /run one more review round/i.test(text.replace(/\s+/g, " "));
+
+function typedRoundChoice(answer: HeardAnswer, ref: PrRef, mode: Mode, ask: string, facts: RoundFacts) {
+  const turn = facts.turn ?? "";
+  if (mode !== "supervised" && (asksRound(answer.answered) || asksRound(turn) || turn.startsWith("…"))) throw new Error(`"${answer.words}" is a message the user typed after a round question in your turn, and this thread runs ${ref.repository} in mode ${mode}, where you never ask the round question: their reply does not count, however it is worded. Decide the round yourself within the caps, or stop`);
+  const request = roundRequestFor(answer.words, ref);
+  if (request) {
+    if (!facts.origin) throw new Error(`"${answer.words}" counts only when the user typed it in this machine's thread ${answer.thread}, in the thread's own messages and with nothing attached. Ask them there, or with your question tool`);
+    if (request === "bare") {
+      if (facts.checkout !== ref.repository) throw new Error(`"${answer.words}" gives the PR by its number alone, which counts only for the repository of this checkout. Ask the user to name ${refText(ref)} in full`);
+      if (facts.origin !== "turn" || !facts.lastRound || !(Date.parse(answer.at) > Date.parse(facts.lastRound))) throw new Error(`"${answer.words}" gives the PR by its number alone, which counts only in a message that started a turn after the PR's last finished round${facts.lastRound ? ` (${facts.lastRound})` : ""}. Ask the user to name ${refText(ref)} in full`);
+    }
+    return { question: `${roundQuestion} ${refText(ref)}`, answer: runOption };
+  }
+  if (!isRoundCardFor(answer.answered, ref, true)) throw new Error(`"${answer.words}" is a message the user typed. It counts only as a request for the round, such as "run one more round for ${refText(ref)}", or, in mode supervised, right after your message whose last line is "${roundQuestion} ${cardLabel(ref)}", with the reason on a line above it. ${ask}`);
   if (typedChoice(answer.words, [runOption], "yes") === undefined) throw new Error(`The user typed "${answer.words}", not "${runOption}". Stop the review loop`);
   return { answer: runOption };
 }
 
-export function requireRoundChoice(answer: HeardAnswer, ref: PrRef, mode: Mode = "supervised"): { question?: string; answer?: string } | undefined {
+export function requireRoundChoice(answer: HeardAnswer, ref: PrRef, mode: Mode = "supervised", facts: RoundFacts = {}): { question?: string; answer?: string } | undefined {
   const ask = `Ask the question that hedge proof printed, which starts "${roundQuestion} ${cardLabel(ref)}:", with the PR as owner/repo#n, a Markdown link or its URL, and the options "${runOption}" and "${stopOption}"`;
-  if (answer.source !== "question") return typedRoundChoice(answer, ref, mode, ask);
+  if (answer.source !== "question") return typedRoundChoice(answer, ref, mode, ask, facts);
   if (!isRoundCardFor(answer.answered, ref)) throw new Error(`"${answer.words}" answers another question ("${answer.answered}"). ${ask}`);
   if (!choseOption(runOption, answer.words)) throw new Error(`The user chose "${answer.words}", not "${runOption}". Stop the review loop`);
   return undefined;
@@ -898,6 +918,21 @@ export async function authorOf(home: string, identity: ProofIdentity) {
 type Gap = { commit: string; reason: string; recordedAt: string; acceptance?: { instruction: string; acceptedAt: string; answer?: HeardAnswer } };
 
 const gapPath = (home: string, identity: ProofIdentity, kind: GapKind) => join(pullRequestDirectory(home, identity), "gaps", `${kind}.json`);
+
+/** The reason of the PR's current gap of this kind, as hedge proof gap recorded it, or undefined. */
+export function currentGapReason(home: string, ref: PrRef, kind: string): string | undefined {
+  try { return (JSON.parse(readFileSync(join(prDirectory(home, ref), "gaps", `${gapKind(kind)}.json`), "utf8")) as Gap).reason; } catch { return undefined; }
+}
+
+/** When the PR's last finished round saved its findings on this machine, or undefined. */
+export function lastFinishedRound(home: string, ref: PrRef): string | undefined {
+  const reviews = join(prDirectory(home, ref), "reviews");
+  const times = (existsSync(reviews) ? readdirSync(reviews) : []).flatMap((round) => {
+    const findings = join(reviews, round, "findings.md");
+    return existsSync(findings) ? [statSync(findings).mtimeMs] : [];
+  });
+  return times.length ? new Date(Math.max(...times)).toISOString() : undefined;
+}
 
 export async function recordGap(home: string, identity: ProofIdentity, kind: string, reason: string, now = new Date()) {
   const path = gapPath(home, identity, gapKind(kind));

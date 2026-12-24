@@ -35,7 +35,7 @@ const mergeGrammar = new RegExp(`^(?:(?:should|shall|can|may) (?:i|we) |ready to
 const levelGrammar = new RegExp(`^(?:which|what) review level (?:does|should) ${prToken} get(?: for the whole pr \\(current head ${sha}\\))?$`);
 const kind = "[a-z][a-z-]*";
 const roundGrammar = (typed: boolean) => new RegExp(`^run one more review round\\? ${prToken}${typed ? "" : "(?:: .*)?"}$`);
-const typedGapGrammar = new RegExp(`^accept the (${kind}(?: and ${kind})*) gaps?\\? ${prToken}$`);
+const typedGapGrammar = new RegExp(`^accept the (${kind}) gap\\? ${prToken}: \\S.*$`);
 
 export type MergeCard = { head: string; held: string[]; gapRefs: string[]; gapKinds: string[] };
 
@@ -65,7 +65,7 @@ const onlyThisPr = (question: string, ref: PrRef) => {
 
 export const isRoundCardFor = (question: string, ref: PrRef, typed = false) => roundGrammar(typed).test(onlyThisPr(question, ref));
 
-/** The gap kinds of the question a typed reply may accept: "Accept the <kind> gap? <PR>", with nothing after the PR. */
+/** The gap kind of the question a typed reply may accept: Hedge's own "Accept the <kind> gap? <owner/repo#n>: <reason>". */
 export const typedGapKinds = (question: string, ref: PrRef) => typedGapGrammar.exec(onlyThisPr(question, ref))?.[1]?.split(" and ");
 
 /** Whether a typed reply's question is one of Hedge's questions for this one PR: a merge, gap, round or level question. */

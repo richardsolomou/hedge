@@ -128,26 +128,46 @@ test("a typed reply that names no question of Hedge's, quotes its answer, or com
   expect((await recordMerge(pr)).code).toBe(0);
 });
 
-test("a typed yes accepts a gap only right after the line Accept the <kind> gap? <PR>, with the reason above it", async () => {
+// Review of PR 4, 4: a typed yes accepted a gap whose reason changed after the reply.
+test("a typed yes accepts a gap only right after Hedge's own gap question with the gap's current reason, word for word, and the ledger keeps that question", async () => {
   const pr = await checkout();
   await pr.commit("feature.txt", "new\n");
   await reviewHead(pr);
   await pr.hedge("require", "--kinds", "prod-shape");
   await pr.hedge("gap", "--kind", "prod-shape", "--reason", "No sandbox");
   const accept = (...extra: string[]) => pr.decide("record", "--mark", "👤", "--class", "proof-gap", "--kind", "prod-shape", "--pr", ref, ...extra);
-  pr.say("yes", "Accept the prod-shape gap? example/product#42: No sandbox", "message-card-form");
-  await expect(accept("--message", "message-card-form")).rejects.toThrow("A typed reply accepts a gap only right after your message whose last line is \"Accept the prod-shape gap? <owner/repo>#<n>\"");
-  pr.say("yes", "No sandbox.\nAccept the live-run gap? example/product#42", "message-other-kind");
+  const asked = "Accept the prod-shape gap? example/product#42: No sandbox";
+  pr.say("yes", "No sandbox.\nAccept the prod-shape gap? example/product#42", "message-reason-above");
+  await expect(accept("--message", "message-reason-above")).rejects.toThrow(`whose last line is "${asked}", word for word`);
+  pr.say("yes", "Accept the prod-shape gap? example/product#42: no sandbox", "message-other-words");
+  await expect(accept("--message", "message-other-words")).rejects.toThrow(`whose last line is "${asked}", word for word`);
+  pr.say("yes", "Accept the live-run gap? example/product#42: No sandbox", "message-other-kind");
   await expect(accept("--message", "message-other-kind")).rejects.toThrow("does not name the prod-shape gap");
-  pr.say("no", "No sandbox.\nAccept the prod-shape gap? example/product#42", "message-no");
+  pr.say("no", asked, "message-no");
   await expect(accept("--message", "message-no")).rejects.toThrow(`The user typed "no", which does not accept the gap`);
   await expect(accept("--keep-owed", "--message", "message-no")).rejects.toThrow("is a message the user typed. Only their answer to your question tool counts here");
+  pr.say("yes", asked, "message-before-change");
+  later(pr);
+  await pr.hedge("gap", "--kind", "prod-shape", "--reason", "The migration was never tried on real data");
+  await expect(accept("--message", "message-before-change")).rejects.toThrow(`whose last line is "Accept the prod-shape gap? example/product#42: The migration was never tried on real data", word for word`);
   expect((await pr.hedge("gate")).code).toBe(3);
   later(pr);
-  pr.say("Yes.", "No sandbox.\nAccept the prod-shape gap? example/product#42", "message-yes");
+  const current = "Accept the prod-shape gap? example/product#42: The migration was never tried on real data";
+  pr.say("Yes.", `Only the migration is unproven.\n${current}`, "message-yes");
   expect((await accept()).code).toBe(0);
-  expect(ledgerDecisions(pr).at(-1)).toMatchObject({ question: "Accept the prod-shape gap? example/product#42", answer: `2026-10-25 "Accept the gap"`, effect: "accept", where: { message: "message-yes" } });
+  expect(ledgerDecisions(pr).at(-1)).toMatchObject({ question: current, answer: `2026-10-25 "Accept the gap"`, effect: "accept", where: { message: "message-yes" } });
   expect((await pr.hedge("gate")).code).toBe(0);
+});
+
+// Review of PR 4, 2: a fork shows the parent's typed message under its own thread id.
+test("a typed message already recorded under another thread id, as a fork shows it, never records a second decision", async () => {
+  const { pr, head, question } = await gated();
+  const parent: LedgerEvent = { type: "decide", decision: { id: "d-00000001", at: "2026-10-25T11:00:00.000Z", class: "merge", mark: "👤", question, answer: `2026-10-25 "Keep it open"`, scope: { prs: [ref], condition: `${head}: merge card` }, where: { thread: "mcp:parent", message: "message-fork", machine: "box" } } };
+  appendFileSync(ledgerPath(pr.home), `${JSON.stringify(parent)}\n`);
+  pr.say("Merge", question, "message-fork");
+  await expect(recordMerge(pr, "--message", "message-fork")).rejects.toThrow("That answer is already recorded as decision d-00000001");
+  pr.say("Merge", question, "message-own");
+  expect((await recordMerge(pr, "--message", "message-own")).code).toBe(0);
 });
 
 async function cleanSecondRound(pr: Checkout) {
@@ -164,20 +184,23 @@ async function cleanSecondRound(pr: Checkout) {
 const roundQuestion = "Round 2 found no bug in production code that the PR introduced.\nRun one more review round? example/product#42";
 
 // PostHog/hedge#839: In mode auto and mode full, a typed yes to a round question must not get around the rule that an
-// agent never asks the round card.
+// agent never asks the round card. Review of PR 4, 6: nor may a request typed in full right after a round question.
 for (const mode of ["auto", "full"] as const) {
-  test(`in mode ${mode}, a typed yes to a round question never starts a round, and a typed request that names the round and the PR in full does`, async () => {
+  test(`in mode ${mode}, no typed reply after a round question starts a round, however it is worded, and a request typed on its own does`, async () => {
     const pr = await checkout();
     inMode(pr, mode);
     const third = await cleanSecondRound(pr);
     const override = (words: string) => pr.hedge(...third, "--override", `2026-10-25 "${words}"`, "--thread", "thread-1");
-    for (const words of ["yes", "Run one more round", "run one more round for example/product#42"]) {
-      pr.say(words, roundQuestion);
-      await expect(override(words)).rejects.toThrow(`where you never ask the round question: their reply does not count`);
+    const asked = [roundQuestion, "Run one more review round? example/product#42: Round 2 is clean.", `Run one more review round? ${ref}\nOr shall I stop?`, "Round 2 is clean. Run one more  review round, or stop?"];
+    for (const [index, words] of ["yes", "Run one more round", "run one more round for example/product#42", "please run another round for example/product#42"].entries()) {
+      pr.say(words, asked[index]!);
+      await expect(override(words)).rejects.toThrow("where you never ask the round question: their reply does not count, however it is worded");
     }
+    pr.say("run one more round for example/product#42", `…${"x".repeat(4000)}`);
+    await expect(override("run one more round for example/product#42")).rejects.toThrow("however it is worded");
     expect(existsSync(join(pr.pullRequest, "reviews/3"))).toBe(false);
     pr.say("run one more round for #43", "Round 2 is clean.");
-    await expect(override("run one more round for #43")).rejects.toThrow("It counts only as a request that names the action and the PR in full");
+    await expect(override("run one more round for #43")).rejects.toThrow("It counts only as a request for the round");
     pr.say("Run one more round for example/product#42.", "Round 2 is clean.");
     expect((await override("Run one more round for example/product#42.")).code).toBe(0);
     expect(existsSync(join(pr.pullRequest, "reviews/3"))).toBe(true);
@@ -193,9 +216,50 @@ test("in mode supervised, a typed yes right after the round question starts one 
   pr.say("no", roundQuestion);
   await expect(override("no")).rejects.toThrow(`The user typed "no", not "Run one more round"`);
   pr.say("yes", `${roundQuestion}: Round 2 is clean.`);
-  await expect(override("yes")).rejects.toThrow("It counts only as a request that names the action and the PR in full");
+  await expect(override("yes")).rejects.toThrow("It counts only as a request for the round");
   pr.say("yes", roundQuestion);
   expect((await override("yes")).code).toBe(0);
   expect(existsSync(join(pr.pullRequest, "reviews/3"))).toBe(true);
   expect(ledgerDecisions(pr).at(-1)).toMatchObject({ question: "Run one more review round? example/product#42", answer: `2026-10-25 "Run one more round"` });
+});
+
+// Review of PR 4, 7: the mode came from the thread running the command, not the thread that heard the reply.
+test("a typed round reply heard in a thread in mode auto does not count, though the command runs in a supervised thread", async () => {
+  const pr = await checkout();
+  inMode(pr, "auto");
+  pr.env.T3CODE_THREAD_ID = "thread-2";
+  const listed = pr.t3.threads;
+  pr.t3.threads = async () => [...await listed(), { id: "thread-2", title: "thread-2", projectId: "product", status: "idle" }];
+  const third = await cleanSecondRound(pr);
+  pr.say("yes", roundQuestion);
+  await expect(pr.hedge(...third, "--override", `2026-10-25 "yes"`, "--thread", "thread-1")).rejects.toThrow("runs example/product in mode auto, where you never ask the round question");
+  expect(existsSync(join(pr.pullRequest, "reviews/3"))).toBe(false);
+});
+
+test("a round request may say please or another round; the PR by number alone counts only in a message that started a turn after the last finished round", async () => {
+  const pr = await checkout();
+  inMode(pr, "full");
+  const third = await cleanSecondRound(pr);
+  const override = (words: string) => pr.hedge(...third, "--override", `2026-10-25 "${words}"`, "--thread", "thread-1");
+  pr.say("run one more round for #42", "Round 2 is clean.");
+  await expect(override("run one more round for #42")).rejects.toThrow("counts only in a message that started a turn after the PR's last finished round");
+  pr.clock.now = new Date(Date.now() + 60_000);
+  pr.say("run one more round for #42", "Round 2 is clean.", "message-steered", "steer");
+  await expect(override("run one more round for #42")).rejects.toThrow("counts only in a message that started a turn after the PR's last finished round");
+  pr.say("Please run another round for #42!", "Round 2 is clean.", "message-bare", null);
+  await expect(override("Please run another round for #42!")).rejects.toThrow("counts only when the user typed it in this machine's thread");
+  pr.say("Please run another round for #42!", "Round 2 is clean.");
+  expect((await override("Please run another round for #42!")).code).toBe(0);
+  expect(ledgerDecisions(pr).at(-1)).toMatchObject({ question: "Run one more review round? example/product#42", answer: expect.stringContaining(`"Run one more round"`) });
+});
+
+test("a full round request counts when steered in, but not from another machine, another thread or with an attachment", async () => {
+  const pr = await checkout();
+  inMode(pr, "auto");
+  const third = await cleanSecondRound(pr);
+  const override = (words: string) => pr.hedge(...third, "--override", `2026-10-25 "${words}"`, "--thread", "thread-1");
+  pr.say("run another review round on https://github.com/example/product/pull/42", "Working.", "message-elsewhere", null);
+  await expect(override("run another review round on https://github.com/example/product/pull/42")).rejects.toThrow("counts only when the user typed it in this machine's thread");
+  pr.say("run another review round on https://github.com/example/product/pull/42", "Working.", "message-steered", "steer");
+  expect((await override("run another review round on https://github.com/example/product/pull/42")).code).toBe(0);
 });

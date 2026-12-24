@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { readLinkedItemText, readLinkedMessages, type LinkedTimelineItem } from "./environments.ts";
 import { t3StatePath, t3UserData } from "./server.ts";
 import type { T3Client, T3HttpClient } from "./session.ts";
-import { asksUser, pairTypedReplies } from "./typed-reply.ts";
+import { asksUser, pairTypedReplies, turnsBefore } from "./typed-reply.ts";
 
 export type PullRequestWatch = { headSha?: string; passed?: boolean; checksPending?: boolean; failedChecks?: string[]; passedChecks?: string[]; owedChecks?: string[]; awaitingApproval?: string[]; until?: string };
 export type ShellPullRequest = { repository: string; number: number; url: string; source?: string; snapshot?: { state?: string; headBranch?: string } | null; watch?: PullRequestWatch | null };
@@ -35,12 +35,20 @@ export type TurnItem = {
     id?: string; type: string; createdBy?: string; creationSource?: string; messageId?: string; text?: string;
     startedAt: string; completedAt?: string | null; updatedAt?: string | null; requestId?: string;
     questions?: Question[]; questionAnswer?: QuestionAnswer; allowCustomAnswer?: boolean; input?: unknown;
+    inputIntent?: string; attachments?: unknown[];
   };
+  visibility?: string;
 };
-type BoundedThread = { projection: { visibleTurnItems: TurnItem[] }; historyCursor: string | null; hasMoreHistory: boolean };
+type BoundedThread = { projection: { visibleTurnItems: TurnItem[]; thread?: { linkOrigin?: unknown } }; historyCursor: string | null; hasMoreHistory: boolean };
 type HistoryPage = { items: TurnItem[]; nextCursor: string | null; hasMoreHistory: boolean };
 
-export type ThreadWord = { thread: string; id: string; text: string; answered: string; at: string; source: "question" | "typed" };
+/**
+ * A word of the user's. For a typed word, answered holds the question it answers or "" (see pairTypedReplies). The local
+ * reader adds origin and turn to a message the user typed here, in this thread, with nothing attached: origin "turn"
+ * when T3 started a turn with it and "steer" when it was queued or steered in, and turn the agent's messages since the
+ * user's previous word. A word without origin is from another machine, another thread, or carries an attachment.
+ */
+export type ThreadWord = { thread: string; id: string; text: string; answered: string; at: string; source: "question" | "typed"; origin?: "turn" | "steer"; turn?: string };
 
 export function readSnapshots(client: T3Client): Promise<[ShellSnapshot, ShellSnapshot]> {
   return Promise.all([client.getShell<ShellSnapshot>(), client.call<ShellSnapshot>("orchestration.getArchivedShellSnapshot", {})]);
@@ -102,9 +110,10 @@ export function lastActivityAt(thread: ShellThread): string {
     .filter((date): date is string => Boolean(date)).sort().at(-1) ?? "";
 }
 
-export async function readTurnItems(client: Pick<T3HttpClient, "get">, threadId: string, keepPaging: (oldest: TurnItem | undefined, page: TurnItem[], read: TurnItem[]) => boolean): Promise<TurnItem[]> {
+export async function readTurnItems(client: Pick<T3HttpClient, "get">, threadId: string, keepPaging: (oldest: TurnItem | undefined, page: TurnItem[], read: TurnItem[]) => boolean, onThread?: (thread: BoundedThread["projection"]["thread"]) => void): Promise<TurnItem[]> {
   const path = `/api/orchestration/threads/${encodeURIComponent(threadId)}`;
   const bounded = await client.get<BoundedThread>(`${path}/bounded`);
+  onThread?.(bounded.projection.thread);
   let items = bounded.projection.visibleTurnItems;
   let last = items;
   let cursor = bounded.hasMoreHistory ? bounded.historyCursor : null;
@@ -118,6 +127,8 @@ export async function readTurnItems(client: Pick<T3HttpClient, "get">, threadId:
 }
 
 export const answeredCap = 1000;
+// The end of an agent's turn, with "…" in front when it was longer than the cap.
+const tail = (text: string) => text.length > answeredCap * 4 ? `…${text.slice(-answeredCap * 4)}` : text;
 const typedByUser = (item: TurnItem["item"]) => item.type === "user_message" && item.createdBy === "user" && ["web", "mobile"].includes(item.creationSource ?? "");
 
 function resolveAnswerText(questions: Question[] | undefined, questionId: string, answer: string | string[]): string {
@@ -131,15 +142,27 @@ export async function readThreadWords(client: T3HttpClient, value: string, state
   const answeredInClient = questionsAnsweredInClient(statePath, threadId);
   const answerOf = (item: TurnItem["item"]) => item.type === "user_input_request" && answeredInClient().has(item.requestId ?? "") ? item.questionAnswer : undefined;
   const userWordAt = ({ item }: TurnItem) => (typedByUser(item) && Boolean(item.text)) || Object.keys(answerOf(item)?.answers ?? {}).length > 0;
-  const items = await readTurnItems(client, threadId, (_oldest, _page, read) => !latestOnly || !read.some(userWordAt));
+  let movedHere = false;
+  const items = await readTurnItems(client, threadId, (_oldest, _page, read) => !latestOnly || !read.some(userWordAt), (thread) => { movedHere = thread?.linkOrigin !== undefined; });
+  // A fork shows its parent's items as inherited, and T3 adds synthetic ones, such as a pending request: they still break
+  // a pair, but only the thread's own items are words in it.
+  const own = (turn: TurnItem) => turn.visibility === undefined || turn.visibility === "local";
   const words: ThreadWord[] = [];
-  const asked = pairTypedReplies(items.map(({ item }) => ({
-    type: item.type, text: item.text, typed: typedByUser(item) && Boolean(item.text),
-    userWord: item.type === "user_message" || Object.keys(answerOf(item)?.answers ?? {}).length > 0,
-    prompt: (item.type === "user_input_request" && !answerOf(item)) || (item.type === "dynamic_tool" && asksUser(item.input)),
-  })), !latestOnly);
-  for (const [index, { item }] of items.entries()) {
-    if (typedByUser(item) && item.text) words.push({ thread: threadId, id: item.messageId ?? item.id ?? "", text: item.text, answered: asked[index]!.slice(0, answeredCap), at: item.updatedAt ?? item.startedAt, source: "typed" });
+  // Typed here: in this thread's own items, on this machine (not in a thread moved here from a linked machine), with nothing
+  // attached, in a read that saw the whole turn.
+  const typedHere = ({ item, visibility }: TurnItem) => !latestOnly && typedByUser(item) && Boolean(item.text) && visibility === "local" && !movedHere && !item.attachments?.length;
+  const pairItems = items.map((turn) => ({
+    type: turn.item.type, text: turn.item.text, typed: typedHere(turn), opensTurn: turn.item.inputIntent === "turn_start",
+    userWord: typedByUser(turn.item) || Object.keys(answerOf(turn.item)?.answers ?? {}).length > 0,
+    prompt: turn.visibility !== "local" || (turn.item.type === "user_input_request" && !answerOf(turn.item)) || (turn.item.type === "dynamic_tool" && asksUser(turn.item.input)),
+  }));
+  const asked = pairTypedReplies(pairItems, !latestOnly);
+  const turns = turnsBefore(pairItems);
+  for (const [index, turn] of items.entries()) {
+    if (!own(turn)) continue;
+    const { item } = turn;
+    const here = typedHere(turn) ? { origin: item.inputIntent === "turn_start" ? "turn" as const : "steer" as const, turn: tail(turns[index]!) } : {};
+    if (typedByUser(item) && item.text) words.push({ thread: threadId, id: item.messageId ?? item.id ?? "", text: item.text, answered: asked[index]!.slice(0, answeredCap), at: item.updatedAt ?? item.startedAt, source: "typed", ...here });
     const answer = answerOf(item);
     Object.entries(answer?.answers ?? {}).forEach(([question, text], index) => words.push({
       thread: threadId, id: `${item.id}:${index}`, text: resolveAnswerText(item.questions, question, text), answered: (answer!.questionTextById[question] ?? question).slice(0, answeredCap), at: item.updatedAt ?? item.startedAt, source: "question",
@@ -210,7 +233,8 @@ const touchedSince = (item: Item, after: string) => [item.startedAt, item.update
 
 export async function readLinkedThreadWords(client: Pick<T3HttpClient, "callTool">, environmentId: string, threadId: string): Promise<ThreadWord[]> {
   const words: ThreadWord[] = [];
-  const { items } = await readLinkedMessages(client, environmentId, threadId);
+  const { items: read } = await readLinkedMessages(client, environmentId, threadId);
+  const items = read.filter((item) => [undefined, "local"].includes((item as { visibility?: string }).visibility));
   // The messages view leaves out cards and approval requests, so this reader cannot see what came between a question and a reply.
   const asked = pairTypedReplies(items.map((item) => ({ type: item.type, text: item.text, typed: typedByUserRemotely(item) && Boolean(item.text) })), false);
   for (const [index, item] of items.entries()) {

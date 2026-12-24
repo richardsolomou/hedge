@@ -14,12 +14,20 @@ Under each `### ` heading of a release, a line gives the date, the pull request,
   This covers merge, gap, round and level questions. A merge takes "Merge" or
   "Keep it open", never "yes". Case and one final "." or "!" do not matter.
 - In every mode, "run one more round for <owner/repo>#<n>" typed on its own
-  starts a round. In mode auto and mode full, a typed reply to a round
-  question in the agent's message never does.
+  starts a round; "please" and "another round" work too. "run one more round
+  for #4197", with the number alone, counts only for the checkout's
+  repository, in a message that starts a turn after the PR's last finished
+  round. In mode auto and mode full, no typed reply counts once the agent's
+  turn asked the round question.
+- A typed "yes" accepts a gap only right after the question `hedge proof gap`
+  printed, word for word with the gap's current reason.
 - A reply does not count when anything comes between the question and it,
   such as a card, an approval, a plan or a relayed message. It also does not
-  count when the agent's turn holds another question mark in any form, when it
-  is quoted, or when Slack started the thread. Hedge then asks on a card.
+  count when the agent's turn holds another question mark in any form or raw
+  HTML, when it was queued or steered into a running turn, when it is quoted
+  or carries an attachment, when a fork shows it from its parent, when the
+  thread moved here from another machine, or when Slack started the thread.
+  Hedge then asks on a card.
 - Hedge records a typed choice in the card option's words, so engines that
   know only cards read it the same way.
 

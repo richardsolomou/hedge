@@ -1,14 +1,14 @@
 import { closeSync, existsSync, openSync, statSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
-import { askGap, gapCardRef, levelLockDirectory, pinnedLevel, pullRequestDirectory, savedFindings, summaryGaps, authorOf, ciRunningCode, readDecisions, finishReview, requireClosingMode, listStanding, panelCommit, proofDirectory, readJson, readOwed, recordGap, recordGapCommand, recordStanding, requireRoundChoice, requireNone, requireProofs, requireReservation, respondToReview, reuseProof, reviewDirectory, reviewLabel, reviewNames, reviewRecords, reviewRoots, roundId, saveProof, startReview, storeCapturedFindings, unfinishedReview, writeJson, markRecorded, readReservation, recordReceipt, roundDirectories, unrecordedElsewhere, recordFailure, recordMalformed, dropFinalRead, droppedFinalReads, type Reservation, type CapturedBy, type ProofIdentity, type GapProof, type ProofSummary } from "./proof.ts";
+import { askGap, lastFinishedRound, gapCardRef, levelLockDirectory, pinnedLevel, pullRequestDirectory, savedFindings, summaryGaps, authorOf, ciRunningCode, readDecisions, finishReview, requireClosingMode, listStanding, panelCommit, proofDirectory, readJson, readOwed, recordGap, recordGapCommand, recordStanding, requireRoundChoice, requireNone, requireProofs, requireReservation, respondToReview, reuseProof, reviewDirectory, reviewLabel, reviewNames, reviewRecords, reviewRoots, roundId, saveProof, startReview, storeCapturedFindings, unfinishedReview, writeJson, markRecorded, readReservation, recordReceipt, roundDirectories, unrecordedElsewhere, recordFailure, recordMalformed, dropFinalRead, droppedFinalReads, type Reservation, type CapturedBy, type ProofIdentity, type GapProof, type ProofSummary } from "./proof.ts";
 import { answerNumbers, earlierAnswers, triageRule, type FinishedRead } from "./proof-findings.ts";
 import { ledgerRoot, type PullHead } from "./proof-store.ts";
 import { AnswerTaken, appendHeard, appendOnce, decideAlone, hearUser, ledgerHolds, ledgerOf, modesOf } from "./decision-cli.ts";
 import { fold, gateEngineVersion, keptOwed, refText, tierOf, usersAcceptance, thisMachine, type Decision, type LedgerEvent } from "./decision-ledger.ts";
 import { LedgerUnavailable } from "./decision-store.ts";
 import { autonomyOf, gradeOf, type Grade } from "./proof-autonomy.ts";
-import { NoMode, rememberingThreads, t3Threads, type Mode, type Modes, type ReadThreads } from "./mode.ts";
+import { NoMode, commandModes, rememberingThreads, t3Threads, type Mode, type Modes, type ReadThreads } from "./mode.ts";
 import { ciOf, readComment, readPullRequest, restJson, runIn, type PullRequest } from "./pr-ci.ts";
 import { isCommitSha } from "./proof-end-table.ts";
 import { askModel, family, isQuotaExhausted, otherFamily, modelLabel, quotaExitCode, readRubric, reviewerRow, sessionFamily, skillReferences, verifyRow, type Family, type Usage } from "./proof-models.ts";
@@ -38,7 +38,7 @@ import { checkClosingFix, closingReviewers, needsFiles } from "./closing-review.
 import { anchorCheck } from "./finding-anchors.ts";
 import { answeredLevel, antiOverengineeringLens, dangerOf, levelCardChoice, levelDecisionOf, lensesOf, levelLine, levelName, levelPrompt, levelQuestion, levelValue, effectiveLevel, rebloatWarning, splitHintLines, type Level, type ReviewLevel } from "./review-level.ts";
 import { reviewRules } from "./review-rules.ts";
-import type { ThreadWords } from "./proof-answers.ts";
+import type { HeardAnswer, ThreadWord, ThreadWords } from "./proof-answers.ts";
 import { numberSetting } from "../../base/lib/settings.ts";
 import { bunScript } from "../../../src/runner/bun.ts";
 
@@ -96,13 +96,17 @@ user asks for another round, without switching modes. Use the question hedge pro
 start the question with "Run one more review round? <owner/repo>#<n>:", with the PR as owner/repo#n, a Markdown link or
 its URL, and the same two options. Their choice of "Run one more round" there counts, quoted with the date they
 gave it (quote the full label when it ends with " (Recommended)"), for example
---override '2026-10-24 "Run one more round"'. A message they type counts in two forms. In every mode, a request
-that names the action and the PR in full, such as "run one more round for <owner/repo>#<n>", unless it comes right
-after your round question in mode auto or full. In mode supervised only, "yes" or "run one more round" typed right
-after your message whose last line is "Run one more review round? <owner/repo>#<n>", with the reason on a line above
-it and no other question mark in your turn. Quote their words as typed. --thread names the T3 thread where they
-answered and defaults to this one (T3CODE_THREAD_ID). A refusal, a quoted or relayed message, a message in a thread
-that Slack started, or a general rule, such as "ship everything autonomously", does not answer a round. The question names the PR, and an answer to the question of another PR does not count. The
+--override '2026-10-24 "Run one more round"'. A message they type in this machine's thread counts in two forms. In
+every mode, a request for the round, such as "run one more round for <owner/repo>#<n>", "please run another round for
+<owner/repo>#<n>" or "run one more review round on <PR URL>". It may give the PR by its number alone, as in "run one
+more round for #4197", only in a message that started a turn after the PR's last finished round, and only for the
+repository of this checkout. In mode supervised only, "yes" or "run one more round" typed right after your message
+whose last line is "Run one more review round? <owner/repo>#<n>", with the reason on a line above it and no other
+question mark in your turn. In mode auto or full, no typed reply counts after your turn holds the round question,
+however it is worded; the mode is the looser of this thread's and the --thread one's. Quote their words as typed.
+--thread names the T3 thread where they answered and defaults to this one (T3CODE_THREAD_ID). A refusal, a quoted or
+relayed message, a message with an attachment or from another machine or thread, a message in a thread that Slack
+started, or a general rule, such as "ship everything autonomously", does not answer a round. The question names the PR, and an answer to the question of another PR does not count. The
 answer lands in the decision ledger as a 👤 review decision; one answer records one decision and starts one round.
 The round keeps the decision. List decisions with hedge decision list.
 A round starts only once its decision is in the ledger. A round that holds a decision stays reserved until the
@@ -1366,8 +1370,19 @@ async function decisionOf(options: Map<string, string>, head: ProofIdentity, con
   const mode = () => read ??= context.modes(head.repository).then(({ mode }) => mode);
   const words = options.get("--override");
   if (words === undefined) return { mode };
-  const current = await mode();
-  const decision = await hearUser({ class: "review", prs: [head], mark: "👤", words, thread: options.get("--thread"), takesTyped: true, fits: (heard) => requireRoundChoice(heard, head, current) }, context, ledgerOf(context));
+  const thread = options.get("--thread");
+  const own = await mode();
+  // A typed reply counts under the looser mode of two threads: the one that runs this command, and the one that heard it.
+  const heardIn = thread === undefined ? undefined
+    : await commandModes({ ...context.env, T3CODE_THREAD_ID: thread }, () => ledgerOf(context).read(), context.threads ?? t3Threads(context.home), context.home)(head.repository).then(({ mode }) => mode, (error: Error) => error);
+  // hedge proof review takes no --repo, so head is the PR of this checkout.
+  const facts = { checkout: head.repository, lastRound: lastFinishedRound(context.home, head) };
+  const fits = (heard: HeardAnswer, word: ThreadWord) => {
+    if (heardIn instanceof Error && heard.source !== "question") throw new Error(`Hedge cannot tell which mode thread ${thread} runs in (${heardIn.message}), so a typed reply there does not count. Ask the user with your question tool`);
+    const current = [own, heardIn instanceof Error ? undefined : heardIn].find((each) => each !== undefined && each !== "supervised") ?? "supervised";
+    return requireRoundChoice(heard, head, current, { ...facts, origin: word.origin, turn: word.turn });
+  };
+  const decision = await hearUser({ class: "review", prs: [head], mark: "👤", words, thread, takesTyped: true, fits }, context, ledgerOf(context));
   return { mode, decision };
 }
 

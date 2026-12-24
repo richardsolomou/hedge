@@ -210,11 +210,12 @@ test("the help of hedge decision, review and gate says when a typed message coun
   const pr = await checkout();
   const help = async (run: Promise<{ output: string }>) => (await run).output.replace(/\s+/g, " ");
   const decision = await help(pr.decide("--help"));
-  expect(decision).toContain("A message the user typed in the T3 app counts only for a merge card, an accepted proof gap, a review round (hedge proof review --help) and a review level, and only when it comes right after your message whose last line is Hedge's question");
+  expect(decision).toContain("A message the user typed in the T3 app counts only for a merge card, an accepted proof gap, a review round (hedge proof review --help) and a review level, and only when it starts a turn right after your message whose last line is Hedge's question");
+  expect(decision).toContain(`"Accept the gap" or "yes" for the question hedge proof gap printed, "Accept the <kind> gap? <owner/repo>#<n>: <reason>", word for word with the gap's current reason`);
   expect(decision).toContain("(#n, repo#n, owner/repo#n, a Markdown link or its URL)");
   expect(decision).toContain("records --condition '<full head sha>: merge card' itself when you leave it out");
   expect(decision).toContain(`When hedge proof gate prints "merge question with the gaps", its card ends with "It accepts the <kind> (<record>) gap."`);
-  expect(await help(pr.hedge("review", "--help"))).toContain(`unless it comes right after your round question in mode auto or full. In mode supervised only, "yes" or "run one more round" typed right after your message`);
+  expect(await help(pr.hedge("review", "--help"))).toContain(`only in a message that started a turn after the PR's last finished round, and only for the repository of this checkout. In mode supervised only, "yes" or "run one more round" typed right after your message`);
   const gate = await help(pr.hedge("gate", "--help"));
   expect(gate).toContain(`"merge question with the gaps (thread <id>): Merge <PR> at <head>? It accepts the <kind> (<record>) gap."`);
   expect(gate).toContain(`"merge question (thread <id>): ...", is a question the merge-card hook takes for its card`);
