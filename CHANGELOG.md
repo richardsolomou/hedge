@@ -8,11 +8,13 @@ Under each `### ` heading of a release, a line gives the date, the pull request,
 
 ### A typed reply right after Hedge's question counts
 
-- When you type the answer right after an agent's message whose last line is
-  Hedge's question, `hedge decision record`, `hedge proof review --override`
-  and `hedge proof level set --message` count it, as they count a card answer.
-  This covers merge, gap, round and level questions. A merge takes "Merge" or
-  "Keep it open", never "yes". Case and one final "." or "!" do not matter.
+- When you type the answer right after an agent's message that is Hedge's
+  question alone, on one line and word for word as Hedge prints it,
+  `hedge decision record`, `hedge proof review --override` and
+  `hedge proof level set --message` count it, as they count a card answer.
+  This covers merge, gap, round and level questions. The agent sends any context first, with
+  `send_to_user` or an earlier message. A merge takes "Merge" or "Keep it
+  open", never "yes". Case and one final "." or "!" do not matter.
 - In every mode, "run one more round for <owner/repo>#<n>" typed on its own
   starts a round; "please" and "another round" work too. "run one more round
   for #4197", with the number alone, counts only for the checkout's
@@ -21,15 +23,24 @@ Under each `### ` heading of a release, a line gives the date, the pull request,
   turn asked the round question.
 - A typed "yes" accepts a gap only right after the question `hedge proof gap`
   printed, word for word with the gap's current reason.
-- A reply does not count when anything comes between the question and it,
-  such as a card, an approval, a plan or a relayed message. It also does not
-  count when the agent's turn holds another question mark in any form or raw
-  HTML, when it was queued or steered into a running turn, when it is quoted
-  or carries an attachment, when a fork shows it from its parent, when the
-  thread moved here from another machine, or when Slack started the thread.
-  Hedge then asks on a card.
+- A reply does not count when anything comes between the question and it, such
+  as a card, an approval, a plan or a relayed message. It also does not count
+  when the agent's turn holds another question mark in any form, also in an
+  earlier message or in `send_to_user`, when the question holds raw HTML or a
+  footnote, when it was queued or steered into a running turn, when it is
+  quoted or carries an attachment, when a fork shows it from its parent, when
+  the thread moved here from another machine, or when Slack started the
+  thread. Hedge then asks on a card.
 - Hedge records a typed choice in the card option's words, so engines that
   know only cards read it the same way.
+
+### A gate pass survives decisions about other pull requests
+
+- `hedge proof gate` now shares its pass when another thread records a
+  decision, a void or a reversal about another pull request while the gate
+  runs. Before, any such line threw the pass away with "the decision ledger
+  changed while the gate ran". A line about the same pull request, a mode
+  grant, or a line Hedge cannot read still makes you run the gate again.
 
 ### A merged PR keeps its proof receipt
 
