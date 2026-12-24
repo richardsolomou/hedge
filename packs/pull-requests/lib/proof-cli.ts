@@ -1385,9 +1385,11 @@ async function decisionOf(options: Map<string, string>, head: ProofIdentity, con
   // Its last finished round spans every store the read cap counts, so a round recorded under another spelling counts too.
   const finished = (await allFinishedReviews(context.home, head)).at(-1)?.finishedAt;
   // The check for the agent's round question applies when either thread, this one or the one --thread names, runs auto or full.
+  // An unreadable mode of the named thread refuses only a typed request; a card answer is checked as before.
   const named = options.get("--thread");
-  const modes = [await mode(), ...named ? [(await modesOf({ ...context, modes: undefined, env: { ...context.env, T3CODE_THREAD_ID: named } })(head.repository)).mode] : []];
-  const facts = { mode: modes.find((each) => each !== "supervised") ?? modes[0]!, checkout: checkoutRepository({ cwd: context.cwd, env: context.env }), lastRound: finished === undefined ? undefined : Number(finished / 1_000_000n) };
+  const here = await mode();
+  const there = named ? await modesOf({ ...context, modes: undefined, env: { ...context.env, T3CODE_THREAD_ID: named } })(head.repository).then(({ mode }) => mode, (error: Error) => error) : here;
+  const facts = { mode: there instanceof Error ? there : here === "supervised" ? there : here, checkout: checkoutRepository({ cwd: context.cwd, env: context.env }), lastRound: finished === undefined ? undefined : Number(finished / 1_000_000n) };
   const decision = await hearUser({ class: "review", prs: [head], mark: "👤", words, thread: named, fits: (heard) => requireRoundChoice(heard, head, facts) }, context, ledgerOf(context));
   return { mode, decision };
 }

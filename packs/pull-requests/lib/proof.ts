@@ -612,8 +612,8 @@ export function roundRequestFor(words: string, ref: PrRef): "full" | "bare" | un
   return named === undefined ? undefined : full.includes(named) ? "full" : named === `#${ref.pr}` ? "bare" : undefined;
 }
 
-/** What a typed round request needs beyond its words: the thread's mode, the checkout's repository read from Git, and when the PR's last round finished (ms). */
-export type RoundFacts = { mode: Mode; checkout?: string; lastRound?: number };
+/** What a typed round request needs beyond its words: auto or full when either thread runs it, else supervised (or why the named thread's mode is unreadable), the checkout's repository read from Git, and when the PR's last round finished (ms). */
+export type RoundFacts = { mode: Mode | Error; checkout?: string; lastRound?: number };
 
 function typedRoundRequest(answer: HeardAnswer, ref: PrRef, facts: RoundFacts, ask: string) {
   const request = roundRequestFor(answer.words, ref);
@@ -621,6 +621,7 @@ function typedRoundRequest(answer: HeardAnswer, ref: PrRef, facts: RoundFacts, a
   if (!answer.here) throw new Error(`"${answer.words}" counts only as a message the user typed in this thread on this machine, with nothing attached, not one relayed, delegated, scheduled, inherited or moved here. ${ask}`);
   if (request === "bare" && facts.checkout?.toLowerCase() !== ref.repository.toLowerCase()) throw new Error(`"${answer.words}" names the PR by its number alone, which counts only for this checkout's own repository (${facts.checkout ?? "unreadable from Git"}), not ${ref.repository}. Ask the user to name ${ref.repository}#${ref.pr} in full`);
   if (facts.lastRound === undefined || !(Date.parse(answer.at) > facts.lastRound)) throw new Error(`"${answer.words}" counts only when typed after the PR's last finished round, and this message is older or the PR has none. Run the reads the budget allows first`);
+  if (facts.mode instanceof Error) throw facts.mode;
   if (facts.mode !== "supervised" && normalized(answer.said ?? answer.answered).includes(normalized(roundQuestion))) throw new Error(`"${answer.words}" came right after your message that asks "${roundQuestion}", and this thread runs ${ref.repository} in mode ${facts.mode}, where you never ask for a round: it does not count. Decide within the caps, or stop`);
   return { question: `The user's typed request for one more review round of ${ref.repository}#${ref.pr}` };
 }
