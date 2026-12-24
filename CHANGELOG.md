@@ -9,20 +9,25 @@ Under each `### ` heading of a release, a line gives the date, the pull request,
 ### A typed `mode full` or `merge` counts without a card
 
 - `hedge mode set` now takes the user's own message when it is only the
-  switch: "mode full", "full mode", `$mode-full` or `/mode-full`, the same for
-  auto and supervised, with an optional "please" or "switch to". It covers
-  that thread and the lanes it starts. `--for`, `--repo` and a thread that
-  Slack started still need the card.
+  switch, such as "mode full", "switch to full mode", "switch mode to full" or
+  `$mode-full`, the same for auto and supervised. It covers that thread and
+  the lanes it starts. `--for`, `--repo` and a thread that Slack started still
+  need the card.
 - `hedge decision record --class merge` now takes the user's own message when
-  it is only a merge command: "merge", "merge it", "ship it", or "merge" or
-  "ship" with one or more PRs. Without a PR it counts only right after an
-  agent message that names exactly that PR. The merge hook then lets that
-  thread merge the PR, also at a later head, once the gate passes there.
+  it is only a merge command: "merge", "ship it", "ship em", or "merge" or
+  "ship" with PRs. "ok," or "looks good," may open it and "when happy" or
+  "once green" may end it.
+- Without a PR it means the PRs that the agent's last message names and that
+  were open when the user typed. "merge" needs one, or one on the last line;
+  "ship em" covers all of them. The merge hook then lets that thread merge
+  them, also at a later head once the gate passes there, and dream PRs too.
 - The merge card stays for a proof gap the agent accepted, a newer "Keep it
-  open", a dream PR, a thread that Slack started, and a PR that this
-  machine's GitHub login did not open, unless the message names it. A command
-  ends when the PR closes, and counts for nothing once the user typed
-  something else after it before it was recorded.
+  open", a thread that Slack started, and a PR that this machine's GitHub
+  login did not open, unless the message names it. In a repository that skips
+  the gate, such a PR counts only at the head it was recorded at.
+- A command ends when the PR closes, and before it is recorded also when the
+  user says something else, typed or on a card. A queued message counts from
+  the time the user typed it.
 - The guides, the mode skills, the merge hook and the gate now tell agents to
   record a typed command and ask no card.
 

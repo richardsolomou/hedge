@@ -4,7 +4,7 @@ import { fold, gateEngineVersion, gateOverride, keepOpenChoice, keptOpen as keep
 import { isTextList, latestGateResult, type GateResult } from "./proof.ts";
 import { grantFor, grantOf, noGrant, rememberingThreads, startedFromSlack, threadMode, threadModeOf, type Mode, type ReadThreads, type ResolvedMode, type ThreadMode } from "./mode.ts";
 import { normalized } from "./proof-answers.ts";
-import { typedIn, typedMerge } from "./typed-command.ts";
+import { pullKey, typedIn, typedMerge } from "./typed-command.ts";
 import { answeredCap } from "../../base/lib/t3/index.ts";
 
 export type Pull = { head: string; base: string; defaultBranch: string; open: boolean; author?: string; labels?: string[]; branch?: string; createdAt?: string };
@@ -113,19 +113,24 @@ export function keptOpen(decisions: DecisionState[], layer: Layer, thread: strin
 
 /**
  * Whether the user's typed merge command, newer than their last "Keep it open", lets this thread merge the PR at any head.
- * It must be newer than the PR's opening and its last close. A PR that this machine's login did not open must be named in the message.
+ * It must be newer than the PR's opening and its last close. A PR that this machine's login did not open must be named in the message,
+ * and where no gate checks a later head, the word covers only the head it was recorded at. What GitHub cannot show makes it not count.
  */
-async function typedWordFor(layer: Layer, pull: Pull, io: GateIO, decisions: DecisionState[], since: number) {
+async function typedWordFor(layer: Layer, pull: Pull, io: GateIO, decisions: DecisionState[], since: number, gated: boolean) {
   const words = decisions.filter((decision) => usersMergeAt(decision, layer) && decision.where.typed === true && io.thread !== undefined && askedIn(decision, io.thread) && Date.parse(decision.at) > since);
   if (!words.length || !io.closedAt) return false;
   const opened = Math.max(Date.parse(pull.createdAt ?? ""), await io.closedAt(layer.repository, layer.pr) ?? -Infinity);
-  const named = words.filter((word) => Date.parse(word.at) > opened).map((word) => typedMerge(typedIn(word.answer)));
-  if (named.some((refs) => refs?.some(({ repository, pr }) => pr === layer.pr && (!repository || sameRepo(repository, layer.repository))))) return true;
-  const login = named.some((refs) => refs?.length === 0) ? await io.login?.() : undefined;
+  const live = words.filter((word) => Date.parse(word.at) > opened);
+  if (!live.length) return false;
+  const prsOf = (word: DecisionState) => typedMerge(typedIn(word.answer))?.prs;
+  const names = (word: DecisionState) => prsOf(word)?.some(({ repository, pr }) => pr === layer.pr && (!repository || sameRepo(repository, layer.repository)));
+  if (live.some((word) => names(word) && (gated || word.where.heads?.[pullKey(layer)] === layer.head))) return true;
+  if (!live.some((word) => names(word) || prsOf(word)?.length === 0)) return false;
+  const login = await io.login?.();
   return login !== undefined && pull.author?.toLowerCase() === login.toLowerCase();
 }
 
-export const typedMergeStep = (person: string, ref: PrRef) => `If ${person} typed a merge command as a whole message in this thread, such as "merge #${ref.pr}", or "merge" right after your message that names only this PR, record it with `
+export const typedMergeStep = (person: string, ref: PrRef) => `If ${person} typed a merge command as a whole message in this thread, such as "merge #${ref.pr}", or "ship it" or "merge when happy" right after your message that names this PR, record it with `
   + `\`hedge decision record --mark 👤 --class merge --pr ${layerName(ref)} --words '<date> "<their whole message>"'\`, then merge, and ask no card. A PR that this machine's GitHub login did not open needs its number or URL in that message.`;
 
 export type DirectNeed =
@@ -136,21 +141,23 @@ export type DirectNeed =
   | { card: true; why: "slack" }
   | { card: true; why: "word"; mode: Mode; grants: Grants };
 
-export async function directNeed(layer: Layer, pull: Pull, io: GateIO, events: LedgerEvent[], decisions: DecisionState[]): Promise<DirectNeed> {
+export async function directNeed(layer: Layer, pull: Pull, io: GateIO, events: LedgerEvent[], decisions: DecisionState[], gated = true): Promise<DirectNeed> {
   const hold = latestHold(decisions, layer);
   if (decisions.some((decision) => mergeCardAt(decision, layer) && askedIn(decision, io.thread) && Date.parse(decision.at) > (hold?.since ?? -Infinity))) return { card: false };
   if (hold?.since === Infinity) return { card: true, why: "unread-hold", hold: hold.id };
-  const typed = await typedWordFor(layer, pull, io, decisions, hold?.since ?? -Infinity);
-  if (hold && !typed) return { card: true, why: "kept", hold: hold.id };
+  let word: Promise<boolean> | undefined;
+  const typed = () => word ??= typedWordFor(layer, pull, io, decisions, hold?.since ?? -Infinity, gated).catch(() => false);
+  if (hold && !await typed()) return { card: true, why: "kept", hold: hold.id };
   if (await io.fromSlack?.()) return { card: true, why: "slack" };
   const grants = await io.grants?.(layer.repository, events) ?? { repository: noGrant };
   if (grants.own === "full") return { card: false };
-  if (isDream(pull)) return { card: true, why: "dream" };
-  if (typed || grants.granted === "full") return { card: false };
+  if (isDream(pull)) return await typed() ? { card: false } : { card: true, why: "dream" };
+  if (grants.granted === "full") return { card: false };
   const mode = grants.granted ?? grants.repository.mode;
   const ownTooling = grants.repository.mode === "full" && grants.repository.repo !== undefined && grants.repository.repo !== "*" && mode !== "supervised";
   const login = ownTooling ? await io.login?.() : undefined;
   if (login && pull.author?.toLowerCase() === login.toLowerCase()) return { card: false };
+  if (await typed()) return { card: false };
   return { card: true, why: "word", mode, grants };
 }
 
@@ -200,9 +207,9 @@ export const isExempt = (repository: string, exempt: string[]) => {
   return exempt.some((entry) => entry === slug || (entry.endsWith("/*") && slug.startsWith(entry.slice(0, -1))));
 };
 
-export const githubApi = (env: Env, signal?: AbortSignal) => async (path: string): Promise<unknown> => {
+export const githubApi = (env: Env, signal?: AbortSignal) => async (path: string, ...args: string[]): Promise<unknown> => {
   if (signal?.aborted) throw new Error(`the read of ${path} was stopped`);
-  const child = Bun.spawn(["gh", "api", "-i", path], { stdout: "pipe", stderr: "pipe", timeout: 8_000, env: { ...process.env, ...env, GH_PAGER: "cat" } });
+  const child = Bun.spawn(["gh", "api", "-i", path, ...args], { stdout: "pipe", stderr: "pipe", timeout: 8_000, env: { ...process.env, ...env, GH_PAGER: "cat" } });
   const stop = () => child.kill();
   signal?.addEventListener("abort", stop, { once: true });
   try {
@@ -214,7 +221,9 @@ export const githubApi = (env: Env, signal?: AbortSignal) => async (path: string
   } finally { signal?.removeEventListener("abort", stop); }
 };
 
-export function githubGateIO(env: Env, read: ReadThreads, api: (path: string) => Promise<unknown>, ledger: () => Promise<LedgerEvent[]>, home: string): GateIO {
+const lastClose = "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { timelineItems(last: 1, itemTypes: [CLOSED_EVENT]) { nodes { ... on ClosedEvent { createdAt } } } } } }";
+
+export function githubGateIO(env: Env, read: ReadThreads, api: (path: string, ...args: string[]) => Promise<unknown>, ledger: () => Promise<LedgerEvent[]>, home: string): GateIO {
   const thread = env.T3CODE_THREAD_ID || undefined;
   const threads = rememberingThreads(read);
   let slack: Promise<boolean> | undefined;
@@ -239,14 +248,11 @@ export function githubGateIO(env: Env, read: ReadThreads, api: (path: string) =>
       return issue !== undefined && issue.pull_request === undefined;
     },
     closedAt: async (repository, pr) => {
-      const closed: number[] = [];
-      for (let page = 1; page <= 10; page++) {
-        const events = await api(`repos/${repository}/issues/${pr}/events?per_page=100&page=${page}`) as { event?: string; created_at?: string }[] | undefined;
-        if (!Array.isArray(events)) throw new Error(`cannot read when ${repository}#${pr} was last closed`);
-        closed.push(...events.filter(({ event }) => event === "closed").map(({ created_at }) => Date.parse(created_at ?? "")));
-        if (events.length < 100) return closed.length ? Math.max(...closed) : undefined;
-      }
-      throw new Error(`${repository}#${pr} has too many events to tell when it was last closed`);
+      const [owner, name] = repository.split("/");
+      const answer = await api("graphql", "-f", `query=${lastClose}`, "-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${pr}`) as { data?: { repository?: { pullRequest?: { timelineItems?: { nodes?: { createdAt: string }[] } } } } } | undefined;
+      const nodes = answer?.data?.repository?.pullRequest?.timelineItems?.nodes;
+      if (!nodes) throw new Error(`cannot read when ${repository}#${pr} was last closed`);
+      return nodes[0] && Date.parse(nodes[0].createdAt);
     },
     ledger,
     fromSlack: () => slack ??= startedFromSlack(home, thread, threads),
@@ -300,7 +306,7 @@ export async function mergeQuestionLines(ref: PrRef, seed: Pull, given: GateIO, 
   return [
     ...lower.length ? [`merge question: first ask the card of each lower layer that holds a gap, alone, and record its answer${topNeedsCard ? " before you ask this one" : ""}: ${lower.toReversed().map(lowerStep).join("; ")}`] : [],
     ...topNeedsCard ? [`merge question (${threadLabel(io.thread)}): ${exactQuestion(decisions, { layer: top, gaps })}`] : [],
-    ...need.card && (need.why === "word" || need.why === "kept") && !gaps.length ? [`typed merge: ${typedMergeStep("the user", top)}`] : [],
+    ...need.card && need.why !== "slack" && !gaps.length ? [`typed merge: ${typedMergeStep("the user", top)}`] : [],
     ...hold ? [`merge hold: "${keepOpenChoice}" holds ${layerName(top)} (${hold}): only a newer "${mergeCardChoice}" answer to this exact card, asked in this thread, or a newer typed merge command lifts it, in mode full too`] : [],
   ];
 }

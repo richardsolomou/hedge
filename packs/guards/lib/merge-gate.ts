@@ -465,13 +465,13 @@ export async function consentRisk(targets: MergeTarget[], gate: GateIO, person: 
     const layers = target.direct ? [target] : (await layersOf(target, io)).reverse();
     for (const layer of layers) {
       const current = await io.pull(layer.repository, layer.pr);
-      const refusal = await directRisk({ ...target, pr: layer.pr }, current!, io, events, decisions, person, !slack);
+      const refusal = await directRisk({ ...target, pr: layer.pr }, current!, io, events, decisions, person, false, !slack);
       if (refusal) return refusal;
     }
   }
 }
 
-async function directRisk(target: MergeTarget, pull: Pull, io: GateIO, events: LedgerEvent[], decisions: DecisionState[], person: string, holdsOnly = false): Promise<string | undefined> {
+async function directRisk(target: MergeTarget, pull: Pull, io: GateIO, events: LedgerEvent[], decisions: DecisionState[], person: string, gated: boolean, holdsOnly = false): Promise<string | undefined> {
   const layer = { repository: target.repository, pr: target.pr, head: pull.head, base: pull.base };
   const ref = `${target.repository}#${target.pr}`;
   const record = `\`hedge decision record --mark 👤 --class merge --pr ${ref} --condition '${pull.head}: merge card'\``;
@@ -479,12 +479,12 @@ async function directRisk(target: MergeTarget, pull: Pull, io: GateIO, events: L
   if (target.direct?.head !== undefined && target.direct.head !== pull.head) return `Hedge blocked this merge: the merge names the head ${target.direct.head}, but ${ref} is at ${pull.head} on GitHub, the head the merge gate checked. Check that head, then name it.`;
   if (holdsOnly && !latestHold(decisions, layer)) return undefined;
   if (!io.thread) return `Hedge blocked this merge: T3CODE_THREAD_ID is not set, so the merge gate cannot tell which thread merges, or which grant or merge card counts. Merge from a T3 thread, or ask ${person} to merge.`;
-  const need = await directNeed(layer, pull, io, events, decisions);
+  const need = await directNeed(layer, pull, io, events, decisions, gated);
   if (!need.card) return undefined;
   if (need.why === "unread-hold") return `Hedge blocked this merge: ${person}'s "${keepOpenChoice}" for ${ref} (${need.hold}) has a time the hook cannot read, so no merge card counts as newer. Fix its time in the decision ledger, then ask again. ${card}`;
   if (need.why === "kept") return `Hedge blocked this merge: ${person} chose "${keepOpenChoice}" for ${ref} (${need.hold}). Only their newer "${mergeCardChoice}" on a merge card at its head, asked in this thread, or a newer merge command they typed here lifts that. ${typedMergeStep(person, layer)} ${card}`;
   if (need.why === "slack") return `Hedge blocked this merge: Slack started this thread or an ancestor. Even in mode full, a Slack message cannot approve a merge or enqueue. ${card}`;
-  if (need.why === "dream") return `Hedge blocked this merge: ${ref} is a dream PR, with a dream/ or deep/ branch or a dream or deep-dream label. It merges only on ${person}'s "${mergeCardChoice}" at its head in this thread, or in a thread ${person} granted mode full itself, not by inheritance or a default. ${card}`;
+  if (need.why === "dream") return `Hedge blocked this merge: ${ref} is a dream PR, with a dream/ or deep/ branch or a dream or deep-dream label. It merges only on ${person}'s "${mergeCardChoice}" at its head or their typed merge command in this thread, or in a thread ${person} granted mode full itself, not by inheritance or a default. ${typedMergeStep(person, layer)} ${card}`;
   return `Hedge blocked this merge: ${ref} needs ${person}'s word. This thread runs in mode ${need.mode}${need.grants.granted ? "" : ` (${need.grants.repository.from})`}. An agent merges on its own only in a thread granted mode full, or in mode auto or full in a repository with its own grant at mode full, not the grant for *, when the GitHub login of this machine opened the PR and it is no dream PR. ${typedMergeStep(person, layer)} ${card}`;
 }
 
@@ -548,7 +548,7 @@ export async function mergeGateRisk(intent: MergeIntent, given: GateIO, person: 
       if (hubError !== undefined) return unreadReason([target.repository], hubError);
       const pull = await io.pull(target.repository, target.pr);
       if (!pull?.open) return `Hedge blocked this merge: ${target.repository}#${target.pr} is not an open PR on GitHub.`;
-      const refusal = await directRisk(target, pull, io, events ?? [], decisions, person);
+      const refusal = await directRisk(target, pull, io, events ?? [], decisions, person, !intent.exempt?.includes(target));
       if (refusal) return refusal;
     }
   } catch (error) {

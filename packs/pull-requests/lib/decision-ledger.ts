@@ -16,11 +16,12 @@ export type Decision = {
   rejected?: string; reason?: string;
   scope: { prs: string[]; kinds?: string[]; condition?: string };
   effect?: Effect;
-  /** typed: the user typed the words themselves; an answer to a question card never has it. */
-  where: { thread: string; message?: string; machine: string; link?: string; typed?: true };
+  /** typed: the user typed the words themselves; an answer to a question card never has it. heads: each PR's head when it was recorded. */
+  where: { thread: string; message?: string; machine: string; link?: string; typed?: true; heads?: Record<string, string> };
 };
 export type Reversal = { type: "reverse"; id: string; words: string; thread?: string; message?: string; comment?: string; machine: string; at: string };
-type GrantRow = { type: "mode"; mode: "supervised" | "auto" | "full"; words: string; thread: string; message: string; machine: string; at: string };
+/** typed: the user's own message, when they typed the switch; words then holds the form that every engine reads. */
+type GrantRow = { type: "mode"; mode: "supervised" | "auto" | "full"; words: string; typed?: string; thread: string; message: string; machine: string; at: string };
 export type ModeGrant = GrantRow & { for: string };
 export type RepoGrant = GrantRow & { repo: string };
 export const isScope = (scope: string) => /^(?:\*|[A-Za-z0-9][\w-]*\/(?:\*|(?!\.+$)[\w.-]+))$/.test(scope);

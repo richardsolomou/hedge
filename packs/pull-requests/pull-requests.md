@@ -68,7 +68,7 @@ Submit the queue command on its own. A delegation from another machine
 also needs a card when Hedge cannot check the remote parent.
 Keep Slack work in this thread or a child with a T3 parent link.
 
-When the user typed a merge command as a whole message, such as `merge`, `ship it` or `merge #12`, record it at once with `hedge decision record --mark 👤 --class merge --pr <owner/repo#n> --words '<date> "<their message>"'` and ask no merge card. Merge once the gate passes, also after later pushes. When the record or the merge hook refuses it, do what the refusal says. When the user takes it back, end it with `hedge decision void`.
+When the user typed a merge command as a whole message, such as `merge`, `ship it`, `merge when happy`, `ship em` or `merge #12`, record it at once with `hedge decision record --mark 👤 --class merge --pr <owner/repo#n> --words '<date> "<their message>"'` and ask no merge card. End each message that waits for that word with a last line that names the pull request, so that a bare `merge` has one meaning. Merge once the gate passes, also after later pushes. When the record or the merge hook refuses it, do what the refusal says. When the user takes it back, end it with `hedge decision void`.
 
 Merge as the `rollout` skill says. When `pull-requests.mergeCommand` is set, use it in repos that name no other method.
 

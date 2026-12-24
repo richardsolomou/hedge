@@ -1,13 +1,13 @@
 import { heldName, mergeCardOf, mergePrompt } from "./merge-card-question.ts";
 import { checkoutRepository } from "./mode-cli.ts";
-import { onlyPrShown, takenBack, typedMerge } from "./typed-command.ts";
+import { meantPrs, notTypedHere, pullKey, typedMerge, typedMode, type ReadPulls } from "./typed-command.ts";
 import { choseOption, mergeCardIn, storedCard } from "./pr-card.ts";
 import { normalized, t3ThreadWords, type HeardAnswer, type ThreadWord, type ThreadWords } from "./proof-answers.ts";
 import { renderReport } from "./decision-report.ts";
 import { ledgerMigrated, migrateLedger } from "./decision-migrate.ts";
 import { decisionLedger } from "./decision-store.ts";
 import { laneSecretLines } from "../../hub/lib/secret-lane-source.ts";
-import { readPullRequest, runIn } from "./pr-ci.ts";
+import { readPullRequest, readPullStates, runIn } from "./pr-ci.ts";
 import { gapKind, refuseInstructionQuote, roundQuestion, runOption, stopOption, usedAnswer } from "./proof.ts";
 import { commandModes, commandT3, startedFromSlack, t3Threads, type Modes, type ReadThreads } from "./mode.ts";
 import {
@@ -17,7 +17,7 @@ import {
 
 export type DecisionContext = {
   home: string; cwd: string; env: Env; print: (text: string) => void; now?: () => Date;
-  threadWords?: ThreadWords; ssh?: Ssh; warn?: (text: string) => void; sleep?: (ms: number) => Promise<void>; pendingCard?: (thread: string) => Promise<boolean>; threads?: ReadThreads; modes?: Modes;
+  threadWords?: ThreadWords; ssh?: Ssh; warn?: (text: string) => void; sleep?: (ms: number) => Promise<void>; pendingCard?: (thread: string) => Promise<boolean>; threads?: ReadThreads; modes?: Modes; pulls?: ReadPulls;
 };
 
 export const modesOf = (context: DecisionContext): Modes => context.modes ?? commandModes(context.env, () => ledgerOf(context).read(), context.threads ?? t3Threads(context.home, commandT3), context.home);
@@ -65,13 +65,16 @@ or enqueue from there in the same turn. Their choice of "${keepOpenChoice}" reco
 direct agent merge of that PR, and agents do not enqueue it, until a newer "${mergeCardChoice}" card at its head in the thread that merges. Any other choice is refused.
 When the user typed a merge command in this thread, record it at once, before you wait for checks, with --class merge, the --pr
 and --words '<date> "<their whole message>"', without --condition, and ask no card. It counts when it is the whole
-message: "merge", "merge it", "ship it", or "merge" or "ship" with the PRs, each as owner/repo#n, #n in this checkout's
-own repository or its URL, split by commas or "and", with an optional "please" and one ending full stop. With PRs named
-it covers exactly those: pass one --pr for each. Without one it counts only right after a message of yours that names that
-one PR and no other. They must have typed it in this thread on this machine, with nothing attached, and typed nothing
-after it but another command. It covers later heads until the PR merges or closes, and the gate must still pass. A gap
-you accepted, a newer "${keepOpenChoice}", a dream PR and a thread that Slack started keep the merge card, and so does a PR that
-this machine's GitHub login did not open, unless the message names it.
+message: "merge", "merge it", "ship it", "ship em", "merge both", or "merge" or "ship" with the PRs, each as owner/repo#n, its
+URL, or #n or n in this checkout's own repository, split by commas or "and". An opening such as "ok," or "looks good,", an
+ending such as "when happy" or "once green", "please" and one full stop may stand around it. With PRs named it covers exactly
+those: pass one --pr for each. Without one it means the PRs that your last message on screen names and that were open when the
+user typed: for "merge" and "ship it" the only one, or the only one on the message's last line; for "them", "em", "both" and
+"all" each of them, recorded in one call. A number there that could be another open PR makes it refuse. They must have typed it
+in this thread on this machine, with nothing attached, and said nothing after it, typed or on a card, but the same choice or
+another command. A queued message counts from when they typed it. It covers later heads until the PR merges or closes, and the
+gate must still pass. A gap you accepted, a newer "${keepOpenChoice}" and a thread that Slack started keep the merge card, and
+so does a PR that this machine's GitHub login did not open, unless the message names it.
 When hedge proof gate prints "merge question with the gaps", its card ends with "It accepts the <kind> (<record>) gap.":
 "${mergeCardChoice}" there is the merge word, and the gate counts it as the user's acceptance of the named gap records at that head. Run the gate again. A replacement gap needs a new answer. Copy the held list as the hook names it. Keep the question below the T3 limit including its GitHub link.
 Each option other than --pr and --kind is taken once.
@@ -227,31 +230,38 @@ function cardHead(input: Hearing, heard: HeardAnswer) {
   return asksMerge(input) && input.prs.length === 1 && ref ? mergeCardIn(heard.answered, ref)?.head : undefined;
 }
 
-/** The user's own message that is only a merge command, for exactly the PRs it names, or for the one PR the agent's last message named. */
-function fitsTypedMerge({ class: decisionClass, prs, kinds, condition }: Scope, mark: UsersMark, checkout: () => string | undefined): Hearing["fits"] {
+/** The user's own message that is only a merge command, for exactly the PRs it names, or for the open PRs that the agent's message on screen named. */
+function fitsTypedMerge({ class: decisionClass, prs, kinds, condition }: Scope, mark: UsersMark, context: DecisionContext): Hearing["fits"] {
   if (decisionClass !== "merge" || kinds?.length || mark !== "👤") return undefined;
-  return (heard) => {
+  const run = runIn(context.cwd, context.env);
+  const read = context.pulls ?? ((refs: PrRef[]) => readPullStates(refs, run));
+  return async (heard) => {
     if (heard.source !== "typed") return;
-    const asked = prs.map(refText);
+    const asked = [...new Map(prs.map((ref) => [pullKey(ref), refText(ref)])).values()];
     const ask = `Ask the user on the merge card that the merge hook's refusal or hedge proof gate prints for ${asked.join(", ")}`;
-    const named = typedMerge(heard.words);
-    if (!named) throw new Error(`"${heard.words}" is a message the user typed, and it is not only a merge command, such as "merge ${asked[0]}". ${ask}`);
-    if (!heard.here) throw new Error(`"${heard.words}" is a message the user typed that counts only when they typed it in this thread on this machine, with nothing attached, not one relayed, delegated, scheduled, inherited or moved here. ${ask}`);
-    const later = takenBack(heard.later ?? []);
-    if (later !== undefined) throw new Error(`The user typed "${later}" after "${heard.words}", so the older message merges nothing now. ${ask}`);
+    const said = typedMerge(heard.words);
+    if (!said) throw new Error(`"${heard.words}" is a message the user typed, and it is not only a merge command, such as "merge ${asked[0]}". ${ask}`);
+    if (!heard.here) throw notTypedHere(heard.words, ask);
+    const later = takenBack(heard.later ?? [], ({ source, text }) => source === "question" ? choseOption(mergeCardChoice, text) : typedMerge(text) !== undefined || typedMode(text) !== undefined);
+    if (later) throw new Error(`The user said "${later.text}" after "${heard.words}", so the older message merges nothing now. ${ask}`);
     if (condition !== undefined) throw new Error("A typed merge command takes no --condition: it covers later heads too. Run this command again without it");
-    const home = checkout();
-    if (!named.length) {
-      if (prs.length === 1 && onlyPrShown(heard.after ?? "", home) === asked[0]!.toLowerCase()) return { question: typedMergeQuestion(asked) };
-      throw new Error(`"${heard.words}" names no PR, and it counts only right after a message of yours that names one PR, ${asked[0]}, and no other, as owner/repo#n or its URL, which the user had on screen. Ask the user which PR to merge: ${ask}`);
+    const home = checkoutRepository({ cwd: context.cwd, env: context.env });
+    let refs: string[];
+    if (said.prs.length) {
+      if (!home && said.prs.some(({ repository }) => !repository)) throw new Error(`"${heard.words}" names a PR by its number alone, which counts only for this checkout's own repository, and Git cannot read it here. Run this command in that checkout`);
+      refs = [...new Set(said.prs.map(({ repository = home!, pr }) => pullKey({ repository, pr })))];
+      if (refs.toSorted().join() !== asked.map((ref) => ref.toLowerCase()).toSorted().join()) throw new Error(`"${heard.words}" names ${refs.join(", ")}, not ${asked.join(", ")}. It covers exactly the PRs it names, a bare number in this checkout's own repository: record it once, with one --pr for each of them. For another PR: ${ask}`);
+    } else {
+      const meant = await meantPrs(heard.after, said.many, Date.parse(heard.at), home, read);
+      if ("why" in meant) throw new Error(`"${heard.words}" names no PR, and Hedge cannot tell which one it means: ${meant.why}. Ask the user which PR to merge: ${ask}`);
+      const other = asked.find((ref) => !meant.prs.includes(ref.toLowerCase()));
+      if (other) throw new Error(`"${heard.words}" means ${meant.prs.join(", ")}, not ${other}. Record it once, with one --pr for each PR you merge. For another PR: ${ask}`);
     }
-    if (!home && named.some(({ repository }) => !repository)) throw new Error(`"${heard.words}" names a PR by its number alone, which counts only for this checkout's own repository, and Git cannot read it here. Run this command in that checkout`);
-    const refs = [...new Set(named.map(({ repository = home!, pr }) => refText({ repository, pr }).toLowerCase()))];
-    if (refs.toSorted().join() !== [...new Set(asked.map((ref) => ref.toLowerCase()))].toSorted().join()) throw new Error(`"${heard.words}" names ${refs.join(", ")}, not ${asked.join(", ")}. It covers exactly the PRs it names, a bare number in this checkout's own repository: record it once, with one --pr for each of them. For another PR: ${ask}`);
-    return { question: typedMergeQuestion(asked) };
+    const states = await read(prs);
+    const heads = Object.fromEntries(prs.flatMap((ref) => { const state = states.get(pullKey(ref)); return state && state !== "none" ? [[pullKey(ref), state.head]] : []; }));
+    return { question: `The user's typed merge command for ${asked.join(", ")}`, heads };
   };
 }
-const typedMergeQuestion = (refs: string[]) => `The user's typed merge command for ${refs.join(", ")}`;
 const typedMergeNext = (decision: Decision) => `This is the user's merge word for ${decision.scope.prs.join(", ")}, typed in thread ${decision.where.thread}: ask no card. Merge or enqueue there once \`hedge proof gate\` passes at the head; `
   + "it covers later heads until the PR merges or closes. It accepts no proof gap you accepted: the merge hook still asks a merge card for those. When the user takes it back, end it with hedge decision void.";
 
@@ -305,7 +315,8 @@ const quotes = (text: string) => [...text.matchAll(/["“]([^"”]*)["”]/g)].m
 const isDatedQuote = (text: string) => /\b\d{4}-\d{2}-\d{2}\b/.test(text) && quotes(text).length > 0;
 
 /** fits: refuses an answer this command does not take; it returns the question only for a typed message it takes (a round request or a merge command). */
-export type Hearing = Scope & { mark: UsersMark; thread?: string; words?: string; message?: string; keepOwed?: boolean; fits?: (answer: HeardAnswer) => { question: string } | void };
+export type Hearing = Scope & { mark: UsersMark; thread?: string; words?: string; message?: string; keepOwed?: boolean; fits?: (answer: HeardAnswer) => TypedFit | void | Promise<TypedFit | void> };
+type TypedFit = { question: string; heads?: Record<string, string> };
 
 export async function hearUser(input: Hearing, context: DecisionContext, ledger: Ledger): Promise<Decision> {
   checkScope(input);
@@ -314,7 +325,7 @@ export async function hearUser(input: Hearing, context: DecisionContext, ledger:
   if (input.words !== undefined && input.message !== undefined) throw new Error("Pass --message or --words, not both");
   if (input.words !== undefined) await refuseInstructionQuote(context.home, input.words);
   const answers = await (context.threadWords ?? t3ThreadWords(context.home, false, commandT3, undefined, asksRound))(thread);
-  const later = laterTyped(answers);
+  const later = laterWords(answers);
   const refused = (error: Error) => input.words === undefined && input.message === undefined ? withAnswerIds(error, thread) : error;
   let tried: ThreadWord[];
   try { tried = candidates(answers, input, thread); } catch (error) { throw refused(error as Error); }
@@ -324,9 +335,9 @@ export async function hearUser(input: Hearing, context: DecisionContext, ledger:
   for (const word of tried) {
     const heard = { ...heardAnswer(word), later: later(word) };
     try {
-      const { question, condition } = fits(heard, input, events);
+      const { question, condition, heads } = await fits(heard, input, events);
       if (heard.source !== "question") await refuseSlackStart(context, thread);
-      const where = { thread: word.thread, message: word.id, machine: thisMachine(context.env), ...heard.source === "typed" ? { typed: true as const } : {} };
+      const where = { thread: word.thread, message: word.id, machine: thisMachine(context.env), ...heard.source === "typed" ? { typed: true as const, ...heads ? { heads } : {} } : {} };
       const earlier = answerUse(events, messageKey(where));
       if (earlier) { used ??= withNewer(alreadyUsed(earlier), refusals); continue; }
       const usedOn = await usedAnswer(context.home, heard);
@@ -369,8 +380,13 @@ export const asksRound = (text: string) => normalized(text).includes(normalized(
 
 const heardAnswer = (word: ThreadWord): HeardAnswer => ({ thread: word.thread, message: word.id, words: word.text, answered: word.answered, at: word.at, source: word.source, ...word.here ? { here: true, ...word.asked ? { asked: true } : {}, ...word.after === undefined ? {} : { after: word.after } } : {} });
 
-/** What the user typed in the thread after a word, whatever is attached to it. */
-const laterTyped = (answers: ThreadWord[]) => (word: ThreadWord) => answers.slice(answers.indexOf(word) + 1).filter(({ source }) => source === "typed").map(({ text }) => text);
+/** What the user said in the thread after a word, typed or on a card. T3 also relays a card answer as a message, which is no word of its own. */
+const laterWords = (answers: ThreadWord[]) => (word: ThreadWord) => answers.filter((other, index) => {
+  const after = Date.parse(other.until ?? other.at) - Date.parse(word.at);
+  return other !== word && !other.id.startsWith("async-answer:") && (after > 0 || (after === 0 && index > answers.indexOf(word)));
+});
+/** The user's later word that may take a command back: any but the same choice, or another command that leaves it. */
+export const takenBack = (later: ThreadWord[], leaves: (word: ThreadWord) => boolean) => later.find((word) => !leaves(word));
 
 function candidates(answers: ThreadWord[], { words, message, prs, kinds = [] }: Hearing, thread: string): ThreadWord[] {
   if (message !== undefined) {
@@ -389,8 +405,8 @@ function candidates(answers: ThreadWord[], { words, message, prs, kinds = [] }: 
   return [latest];
 }
 
-function fits(heard: HeardAnswer, input: Hearing, events: LedgerEvent[]): { question: string; condition?: string } {
-  const typed = input.fits?.(heard);
+async function fits(heard: HeardAnswer, input: Hearing, events: LedgerEvent[]): Promise<TypedFit & { condition?: string }> {
+  const typed = await input.fits?.(heard);
   if (typed) return typed;
   if (heard.source !== "question") throw new Error(`"${heard.words}" is a message the user typed. Only their answer to your question tool counts: ask them with it and name each PR in the question`);
   const head = mergeCardHead(input) ?? cardHead(input, heard);
@@ -472,7 +488,7 @@ async function record(parsed: Parsed, context: DecisionContext, ledger: Ledger) 
     decision = await decideAlone({ ...scope, question: required(parsed, "--question"), answer: required(parsed, "--answer"), rejected: required(parsed, "--rejected"), reason: required(parsed, "--reason"), thread: parsed.options.get("--thread"), link: parsed.options.get("--link") }, { ...context, modes: modesOf(context) }, ledger);
   } else if (mark === "👤" || mark === "👍") {
     for (const option of ["--question", "--answer", "--rejected", "--reason", "--link"]) if (parsed.options.has(option)) throw new Error(`${option} belongs to the agent's own decision. The user's decision takes its question and answer from T3`);
-    decision = await hearUser({ ...scope, mark, keepOwed, thread: parsed.options.get("--thread"), words: parsed.options.get("--words"), message: parsed.options.get("--message"), fits: refusingRoundAnswer(fitsOverride(scope) ?? fitsTypedMerge(scope, mark, () => checkoutRepository({ cwd: context.cwd, env: context.env }))) }, context, ledger);
+    decision = await hearUser({ ...scope, mark, keepOwed, thread: parsed.options.get("--thread"), words: parsed.options.get("--words"), message: parsed.options.get("--message"), fits: refusingRoundAnswer(fitsOverride(scope) ?? fitsTypedMerge(scope, mark, context)) }, context, ledger);
   } else throw new Error("--mark takes 👤 (the user's own answer), 👍 (they accepted the recommended default) or 🤖 (the agent's own decision)");
   const decisions = await appendDecision(ledger, decision);
   context.print(decisionLine(decision));
@@ -513,7 +529,7 @@ export async function heardInThread(thread: string, words: string, message: stri
   const text = quotes(words).join(" ");
   const date = quotedDate(words);
   const answers = await (context.threadWords ?? t3ThreadWords(context.home, false, commandT3, undefined, asksRound))(thread);
-  const heard = (word: ThreadWord) => ({ ...word, later: laterTyped(answers)(word) });
+  const heard = (word: ThreadWord) => ({ ...word, later: laterWords(answers)(word) });
   if (message !== undefined) {
     const named = answers.find((word) => word.id === message);
     if (!named || normalized(named.text) !== text || named.at.slice(0, 10) !== date) throw new Error(`Message ${message} of the user's in thread ${thread} does not say "${text}" on ${date}`);

@@ -234,7 +234,7 @@ describe("hedge mode", () => {
       card("mode full", "Which mode should thread lane run in?", "lane-card"),
       card("mode auto", "Which mode should thread conductor run in?", "auto-card"),
     ], threads, []);
-    await expect(modeCommand(["set", "full", "--thread", "conductor", "--words", '2026-11-27 "mode full"', "--message", "t-mode full"], run)).rejects.toThrow("is a typed message");
+    await expect(modeCommand(["set", "full", "--thread", "conductor", "--words", '2026-11-27 "mode full"', "--message", "t-mode full"], run)).rejects.toThrow("is a message the user typed that counts only as one they typed in this thread");
     await expect(set(run, "full", "mode full", "docs")).rejects.toThrow('does not start with "Which mode should thread conductor run in?"');
     await expect(set(run, "full", "mode full", "lane-card")).rejects.toThrow('does not start with "Which mode should thread conductor run in?"');
     await expect(set(run, "full", "mode auto", "auto-card")).rejects.toThrow('not "mode full"');

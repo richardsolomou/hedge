@@ -6,12 +6,13 @@ import { mergeGate, type Where } from "../../guards/hooks/merge-gate.ts";
 import { recordSlackStart } from "../../base/lib/slack-started.ts";
 import { readThreadWords, type TurnItem } from "../../../src/integrations/t3/index.ts";
 import { startT3Stub } from "../../../src/integrations/t3/testing.ts";
-import { asksRound } from "./decision-cli.ts";
+import { asksRound, decisionCommand } from "./decision-cli.ts";
 import { ledgerPath, type Decision, type LedgerEvent } from "./decision-ledger.ts";
 import { githubGateIO, type Pull } from "./merge-card-question.ts";
 import { modeCommand } from "./mode-cli.ts";
-import { checkout, cleanFixtures, inMode, ledgerDecisions, type Checkout } from "./proof-testing.ts";
-import { onlyPrShown, typedMerge, typedMode } from "./typed-command.ts";
+import { checkout, cleanFixtures, graded, inMode, ledgerDecisions, reviewHead, type Checkout } from "./proof-testing.ts";
+import { readPullStates } from "./pr-ci.ts";
+import { meantPrs, pullKey, typedMerge, typedMode, type PullState, type ReadPulls, type TypedMerge } from "./typed-command.ts";
 
 afterEach(cleanFixtures);
 
@@ -20,6 +21,7 @@ const url = "https://github.com/example/product/pull/42";
 const head = "a".repeat(40);
 const nextHead = "b".repeat(40);
 type Item = TurnItem["item"];
+type Run = { userMessageId: string; requestedAt: string };
 const at = (minute: number) => new Date(Date.UTC(2026, 9, 25, 10, minute)).toISOString();
 const said = (text: string, minute = 1, fields: Partial<Item> = {}): TurnItem => ({ visibility: "local", item: { type: "assistant_message", text, startedAt: at(minute), completedAt: at(minute), updatedAt: at(minute), ...fields } });
 const typed = (text: string, fields: Partial<Item> = {}, minute = 5, visibility = "local"): TurnItem => ({
@@ -28,19 +30,28 @@ const typed = (text: string, fields: Partial<Item> = {}, minute = 5, visibility 
 const thread = { id: "mcp:thread-1" };
 
 // Hedge's own T3 reader over a T3-shaped thread, as both commands read it.
-function hear(pr: Checkout, items: TurnItem[], projection: object = thread) {
+function hear(pr: Checkout, items: TurnItem[], projection: object = thread, runs: Run[] = []) {
   const client = {
     getShell: async () => ({ projects: [], threads: [thread] }), call: async () => ({ projects: [], threads: [] }),
-    get: async () => ({ projection: { visibleTurnItems: items, thread: projection }, historyCursor: null, hasMoreHistory: false }),
+    get: async () => ({ projection: { visibleTurnItems: items, thread: projection, runs }, historyCursor: null, hasMoreHistory: false }),
   };
   const state = join(pr.home, "state.sqlite");
-  const db = new Database(state); db.run("create table if not exists orchestration_events (sequence integer, aggregate_kind text, stream_id text, event_type text, command_id text, payload_json text)"); db.close();
+  const db = new Database(state); db.run("create table if not exists orchestration_events (sequence integer, aggregate_kind text, stream_id text, event_type text, command_id text, payload_json text)");
+  for (const { item } of items) if (item.requestId) db.run("insert into orchestration_events values (1, 'thread', ?, 'runtime-request.updated', '00000000-0000-4000-8000-000000000001', ?)", [thread.id, JSON.stringify({ id: item.requestId, status: "resolved", answers: item.questionAnswer!.answers })]);
+  db.close();
   pr.reader.words = () => readThreadWords(client as never, "thread-1", state, false, asksRound);
 }
 
+// GitHub's answer for the numbers a message names: open unless listed. An issue, a merged PR and an unreadable one are the interesting ones.
+const github = (states: Record<string, Partial<Exclude<PullState, "none">> | "none" | "unreadable"> = {}): ReadPulls => async (refs) => new Map(refs.flatMap((one) => {
+  const state = states[pullKey(one)] ?? states[`#${one.pr}`] ?? {};
+  return state === "unreadable" ? [] : [[pullKey(one), state === "none" ? state : { createdAt: at(0), head, ...state }]];
+}));
+const card = (text: string, minute: number, question = "Which colour?"): TurnItem => ({ visibility: "local", item: { id: `card-${minute}`, type: "user_input_request", requestId: `r-${minute}`, startedAt: at(minute), updatedAt: at(minute), questionAnswer: { questionTextById: { q: question }, answers: { q: text } } } });
 const settle = (run: Promise<unknown>) => run.then(() => "ok", (error: Error) => error.message);
 const quote = (text: string) => `2026-10-25 "${text}"`;
-const recordMerge = (pr: Checkout, words: string, ...more: string[]) => settle(pr.decide("record", "--mark", "👤", "--class", "merge", ...more.includes("--pr") ? [] : ["--pr", ref], "--words", quote(words), ...more));
+const recordMerge = (pr: Checkout & { pulls?: ReadPulls }, words: string, ...more: string[]) => settle(decisionCommand(["record", "--mark", "👤", "--class", "merge", ...more.includes("--pr") ? [] : ["--pr", ref], "--words", quote(words), ...more],
+  { home: pr.home, cwd: pr.repository, env: pr.env, print: () => {}, now: () => pr.clock.now, threads: () => pr.t3.threads(), threadWords: pr.reader.words, pulls: pr.pulls ?? github() }));
 const setMode = (pr: Checkout, mode: string, words: string, ...more: string[]) => settle(modeCommand(["set", mode, "--thread", "thread-1", "--words", quote(words), ...more], { home: pr.home, cwd: pr.repository, env: pr.env, print: () => {}, threads: () => pr.t3.threads(), threadWords: pr.reader.words }));
 async function shownMode(pr: Checkout, of = "thread-1") {
   const lines: string[] = [];
@@ -57,14 +68,16 @@ async function supervised() {
   return pr;
 }
 
-type Github = { head?: string; pull?: Partial<Pull>; closed?: string; thread?: string; number?: number };
+type Github = { head?: string; pull?: Partial<Pull>; closed?: string | Error; thread?: string; number?: number; exempt?: boolean };
 // The real merge hook on gh pr merge; only GitHub's answers are given. Undefined means that the merge goes out.
-async function merging(pr: Checkout, { head: current = head, pull = {}, closed, thread: from = "thread-1", number = 42 }: Github = {}) {
+async function merging(pr: Checkout, { head: current = head, pull = {}, closed, thread: from = "thread-1", number = 42, exempt = false }: Github = {}) {
+  mkdirSync(join(pr.home, ".local/state/hedge"), { recursive: true });
+  writeFileSync(join(pr.home, ".local/state/hedge/settings.json"), JSON.stringify(exempt ? { "guards.merge-gate-exempt": "example/product" } : {}));
   const where: Where = {
     home: pr.home, env: { HEDGE_SETTINGS: pr.env.HEDGE_SETTINGS!, T3CODE_THREAD_ID: from }, threads: () => pr.t3.threads(),
     github: {
       pull: async () => ({ head: current, base: "main", defaultBranch: "main", open: true, author: "robin", createdAt: at(0), ...pull }), pullFor: async () => undefined,
-      closedAt: async () => closed === undefined ? undefined : Date.parse(closed), login: async () => "robin",
+      closedAt: async () => { if (closed instanceof Error) throw closed; return closed === undefined ? undefined : Date.parse(closed); }, login: async () => "robin",
     },
     intent: { readText: () => undefined, checkoutRepo: () => "example/product", aliases: () => ({}) },
   };
@@ -78,30 +91,84 @@ const saying = (items: TurnItem[], text: string) => items.map((turn) => ({ ...tu
 
 test("a mode switch is the whole message in the listed forms, and nothing else", () => {
   for (const mode of ["supervised", "auto", "full"] as const) {
-    for (const text of [`mode ${mode}`, `${mode} mode`, `$mode-${mode}`, `/mode-${mode}`, `Mode ${mode}.`, `please switch to mode ${mode}`, `switch to ${mode} mode, please.`, ` mode  ${mode}\n`]) expect([text, typedMode(text)]).toEqual([text, mode]);
+    for (const text of [`mode ${mode}`, `${mode} mode`, `$mode-${mode}`, `/mode-${mode}`, `Mode ${mode}.`, `please switch to mode ${mode}`, `switch to ${mode} mode, please.`, ` mode  ${mode}\n`, `switch mode to ${mode}`, `Switch mode ${mode}`, `go mode ${mode}`, `ok, switch to ${mode} mode`, `yes and mode ${mode}`]) expect([text, typedMode(text)]).toEqual([text, mode]);
   }
-  for (const text of ["mode full?", "mode full!", "don't mode full", "not mode full", "never switch to mode full", '"mode full"', "`mode full`", "> mode full", "mode full\n> mode auto", "mode full and merge", "what does mode full do", "full", "yes", "mode full (Recommended)", "hedge mode set full", "mоde full", "$mode-full fix the bug"]) expect([text, typedMode(text)]).toEqual([text, undefined]);
+  for (const text of ["mode full?", "mode full!", "don't mode full", "not mode full", "never switch to mode full", '"mode full"', "`mode full`", "> mode full", "mode full\n> mode auto", "mode full and merge", "what does mode full do", "full", "yes", "mode full (Recommended)", "hedge mode set full", "mоde full", "$mode-full fix the bug", "mode full when happy", "new threads should use mode full", "do it, and switch to mode auto", "switch full"]) expect([text, typedMode(text)]).toEqual([text, undefined]);
 });
 
 test("a merge command is the whole message in the listed forms, and nothing else", () => {
   const pr = { repository: "example/product", pr: 42 };
-  for (const text of ["merge", "Merge it.", "ship it", "please merge", "ship it please"]) expect([text, typedMerge(text)]).toEqual([text, []]);
-  for (const text of [`merge ${ref}`, `ship ${ref}.`, `merge ${url}`, `please merge ${url}.`, `merge [${ref}](${url})`]) expect([text, typedMerge(text)]).toEqual([text, [pr]]);
-  for (const text of [`merge #12, ${ref}, and #13`, `merge #12 and ${url} #13`, `merge #12,[${ref}](${url}),#13.`]) expect([text, typedMerge(text)]).toEqual([text, [{ pr: 12 }, pr, { pr: 13 }]]);
+  const reads = (text: string, merge: TypedMerge | undefined) => expect([text, typedMerge(text) ?? null]).toEqual([text, merge ?? null]);
+  for (const text of ["merge", "Merge it.", "ship it", "please merge", "ship it please", "merge when happy", "Ship it when rdy", "merge, once green", "ship it when done.", "merge if ur happy", "ship it if you're happy with it", "ok merge", "lgtm, ship it", "looks good ship it", "yes and ship it", "yeah, great, merge when ready"]) reads(text, { prs: [] });
+  for (const text of ["ship em", "Ship them", "merge all", "ok ship em when green"]) reads(text, { prs: [], many: "all" });
+  for (const text of ["merge both", "ship both when happy"]) reads(text, { prs: [], many: "both" });
+  for (const text of [`merge ${ref}`, `ship ${ref}.`, `merge ${url}`, `please merge ${url}.`, `merge [${ref}](${url})`, `ok, merge ${ref} when green`]) reads(text, { prs: [pr] });
+  for (const text of ["merge #338", "merge 338", "ship 338 when happy"]) reads(text, { prs: [{ pr: 338 }] });
+  for (const text of [`merge #12, ${ref}, and #13`, `merge 12 and ${url} 13`, `merge #12,[${ref}](${url}),#13.`]) reads(text, { prs: [{ pr: 12 }, pr, { pr: 13 }] });
   for (const text of [
-    "merge?", "merge #12?", "don't merge", "do not merge #12", "merge #12 not #13", "merge #12 but wait for CI", "merge #12 when green", '"merge #12"', "`merge #12`", "> merge #12", "merge main", "merge 12", "merge product#12", "merge #012",
-    "ship", "yes", "ok", "go ahead", "merge what's ready", "merge both", "gh pr merge 12", `${url}`, ref, `merge [example/product#13](${url})`, `merge [other/product#42](${url})`, `merge ${url}/files`, "merge https://example.com/example/product/pull/42", "merge #12 or #13", "merge it?\nno",
-  ]) expect([text, typedMerge(text)]).toEqual([text, undefined]);
+    "merge?", "merge #12?", "don't merge", "do not merge #12", "ok don't merge", "merge #12 not #13", "merge #12 but wait for CI", "merge when Robin approves", "ship it if the tests pass", "ship it when done with #13", '"merge #12"', "`merge #12`", "> merge #12", "merge main", "merge product#12", "merge #012", "nah just ship them", "nah, merge",
+    "ship", "ship when happy", "yes", "ok", "lgtm", "looks good", "when happy", "go ahead", "merge what's ready", "gh pr merge 12", `${url}`, ref, `merge [example/product#13](${url})`, `merge [other/product#42](${url})`, `merge ${url}/files`, "merge https://example.com/example/product/pull/42", "merge #12 or #13", "merge it?\nno", "merged", "fix all issues, merge when happy", "should we merge", "merge 2 PRs",
+  ]) reads(text, undefined);
 });
 
-test("a message shows one PR only when a visible name is the only one, also among link targets", () => {
-  const shown = (text: string) => onlyPrShown(text, "example/product") ?? "none";
-  for (const text of [`${ref} is ready.`, `[${ref}](${url}) is green. ${url}`, "**#42** passed its gate.", `Ready: [PR #42](${url}).`, `Merge [${ref}](${url}) at ${head}?`]) expect([text, shown(text)]).toEqual([text, ref]);
-  for (const text of [
-    "Everything is green.", "#42 and #43 are ready.", `${ref} closes #9.`, `[the fix](${url}) is ready.`, `${ref} is ready <!-- draft -->`, `[#42](https://github.com/other/product/pull/42) is ready.`, `${ref} is ready, PR 43 is not.`, "product#42 is ready.",
-    `${ref} is ready[^1]`, `![${ref}](x.png)`, `[a]: ${url}`, "other/x\\#42 is ready.", "&#35;42 is ready", `[${ref}](https://github.com/example/product/pull/43)`,
-  ]) expect([text, shown(text)]).toEqual([text, "none"]);
-  expect(onlyPrShown("#42 is ready.", undefined)).toBeUndefined();
+const typedAt = Date.parse(at(5));
+async function means(message: string, states?: Parameters<typeof github>[0], many?: TypedMerge["many"], home: string | undefined = "example/product") {
+  const found = await meantPrs(message, many, typedAt, home, github(states));
+  return "why" in found ? "refused" : found.prs.join(" ");
+}
+
+test("a command without a number means the one PR the message names, by link, number or name", async () => {
+  for (const text of [`${ref} is ready.`, `[${ref}](${url}) is green. ${url}`, "**#42** passed its gate.", `Ready: [PR #42](${url}).`, `Merge [${ref}](${url}) at ${head}?`, `[product#42](${url}) and [#42](${url})`, `[the fix](${url}) is ready.`, "product#42 is ready.", `${ref} is ready, record it for pull <n>. \`merge <n>\``, `${ref} drops the \`<!-- note -->\` marker.`, `${ref} is ready.\n\n<details>\n<summary>Log</summary>\n\nAll green.\n\n</details>`, "| PR | CI |\n|--|--|\n| #42 | green |"]) expect([text, await means(text)]).toEqual([text, ref]);
+  for (const text of ["Everything is green.", `[#43](${url}) is ready.`, `[other/product#42](${url}) is ready.`, `${ref} <!-- draft -->`, `${ref} is ready[^1]\n\n[^1]: not yet`, `${ref} <span title="no">x</span>`, `${ref} <template>#43</template>`, `<details>\n\n${ref}`, `${ref} is ready.\n\n<details>\n\nBut wait for the review.`, `![${ref}](x.png)`, `<details>\n<summary>PRs</summary>\n\n${ref}\n\n</details>\n\nAll done.`, "\u0001example/product#42\u0002", "elsewhere#42 is ready."]) expect([text, await means(text, { "#1": "none", "#43": text.startsWith("[#43]") ? {} : "none" })]).toEqual([text, "refused"]);
+  expect(await means("#42 is ready.", {}, undefined, "")).toBe("refused");
+});
+
+test("PRs that were merged, closed or not open yet when the user typed drop out, and so do issues; an unreadable one stays", async () => {
+  const report = `${ref} is ready. #41 merged before it, and it closes #9.`;
+  expect(await means(report)).toBe("refused");
+  expect(await means(report, { "#41": { closedAt: at(2) }, "#9": "none" })).toBe(ref);
+  expect(await means(report, { "#41": { closedAt: at(5) }, "#9": { createdAt: at(6) } })).toBe(ref);
+  expect(await means(report, { "#41": { closedAt: at(6) }, "#9": "none" })).toBe("refused");
+  expect(await means(report, { "#41": "unreadable", "#9": "none" })).toBe("refused");
+  expect(await means(`${ref} is ready.`, { "#42": "unreadable" })).toBe(ref);
+  expect(await means(`${ref} is ready.`, { "#42": { closedAt: at(2) } })).toBe("refused");
+});
+
+test("a number that could be a PR counts against the message only when it is an open PR, however it is written", async () => {
+  for (const other of ["43 is ready to merge, it replaces it.", "PR **43** is ready.", "PR-43 is ready.", "PR number 43 waits.", "[Next](https://app.graphite.dev/github/pr/example/product/43)", "![#43](x.png)", "<details>\n<summary>More</summary>\n\n#43\n\n</details>"]) {
+    const text = `${ref} is up.\n\n${other}\n\nAll checks ran.`;
+    expect([other, await means(text)]).toEqual([other, "refused"]);
+    expect([other, await means(text, { "#43": "none" })]).toEqual([other, ref]);
+  }
+});
+
+test("a singular command falls back to the last line when it names one of the open PRs alone; a plural one covers all of them", async () => {
+  const both = `${ref} and #43 are ready.`;
+  expect(await means(both)).toBe("refused");
+  expect(await means(`${both}\n\nSay "ship it" to merge #42.\n`)).toBe(ref);
+  expect(await means(`${both}\n\nSay "ship it" for #42 or 43.`)).toBe("refused");
+  expect(await means(`${both}\n\nWaiting on CI.`)).toBe("refused");
+  expect(await means(`${both}\n\n#42 waits.`, { "#42": { closedAt: at(2) } })).toBe("example/product#43");
+  expect(await means(both, {}, "all")).toBe(`${ref} example/product#43`);
+  expect(await means(both, {}, "both")).toBe(`${ref} example/product#43`);
+  expect(await means(`${both} So is #44.`, {}, "both")).toBe("refused");
+  expect(await means(both, { "#43": { closedAt: at(2) } }, "both")).toBe("refused");
+  expect(await means(`${both} 44 too.`, {}, "all")).toBe("refused");
+});
+
+test("GitHub's answer for many numbers separates a PR, an issue, a missing number and a repository it cannot show", async () => {
+  // Captured from gh api graphql, with the names and shas replaced. gh exits 1 on the missing ones and still prints the rest.
+  const stdout = JSON.stringify({ data: { r0: { it: { __typename: "PullRequest", createdAt: at(0), closedAt: null, headRefOid: head } }, r1: { it: { __typename: "PullRequest", createdAt: at(0), closedAt: at(3), headRefOid: nextHead } }, r2: { it: { __typename: "Issue" } }, r3: { it: null }, r4: null }, errors: [{ type: "NOT_FOUND", path: ["r3", "it"] }, { type: "NOT_FOUND", path: ["r4"] }] });
+  const refs = [42, 41, 9, 999, 1].map((pr) => ({ repository: pr === 1 ? "example/secret" : "example/product", pr }));
+  const asked: string[][] = [];
+  const read = await readPullStates(refs, (command) => { asked.push(command); return { code: 1, stdout, stderr: "gh: Could not resolve" }; });
+  expect(Object.fromEntries(read)).toEqual({ [ref]: { createdAt: at(0), head }, "example/product#41": { createdAt: at(0), closedAt: at(3), head: nextHead }, "example/product#9": "none", "example/product#999": "none" });
+  expect(asked[0]!.at(-1)).toContain('r3: repository(owner: "example", name: "product") { it: issueOrPullRequest(number: 999)');
+  expect(await readPullStates(refs, () => ({ code: 1, stdout: "", stderr: "HTTP 502" }))).toEqual(new Map());
+  const many = Array.from({ length: 101 }, (_, index) => ({ repository: "example/product", pr: index + 1 }));
+  let calls = 0;
+  await readPullStates(many, () => { calls++; return { code: 0, stdout: "{}", stderr: "" }; });
+  expect(calls).toBe(2);
 });
 
 test("a typed switch sets the mode of its thread and the lanes it started, in each form, without a card", async () => {
@@ -143,7 +210,7 @@ test("an older switch gives way to a later message and to a newer grant, and a l
   const pr = await checkout();
   for (const later of ["wait, ask me first", "mode supervised"]) {
     hear(pr, [typed("mode full"), typed(later, {}, 6)]);
-    expect(await setMode(pr, "full", "mode full")).toContain(`The user typed "${later}" after "mode full"`);
+    expect(await setMode(pr, "full", "mode full")).toContain(`The user said "${later}" after "mode full"`);
   }
   append(pr, { type: "mode", mode: "supervised", for: "thread-1", words: quote("mode supervised"), thread: "thread-1", message: "card:0", machine: "box", at: at(20) });
   hear(pr, [typed("mode full"), typed("merge", {}, 6)]);
@@ -217,14 +284,13 @@ test("a bare merge counts only right after the agent's whole message that names 
   const refused: [string, TurnItem[]][] = [
     ["no message", [typed("merge")]],
     ["no PR", [said("All green."), typed("merge")]],
-    ["another PR", [said("#43 is ready."), typed("merge")]],
     ["two PRs, one past 1000 characters", [said(`${ref} is ready. ${"x ".repeat(600)} So is #43.`), typed("merge")]],
     ["an older message", [ready, said("All green.", 2), typed("merge")]],
     ["the user's own message in between", [ready, typed("and #43?", {}, 3), typed("merge")]],
     ["a relay in between", [ready, typed("#43 is ready", { createdBy: "agent", creationSource: "mcp" }, 3), typed("merge")]],
-    ["a card in between", [ready, { visibility: "local", item: { type: "user_input_request", startedAt: at(3) } }, typed("merge")]],
+    ["a card in between", [ready, card("Blue", 3), typed("merge")]],
     ["shown text in between", [ready, { visibility: "local", item: { type: "dynamic_tool", toolName: "mcp__t3-code__send_to_user", startedAt: at(3) } }, typed("merge")]],
-    ["queued while the agent worked", [ready, typed("merge", { inputIntent: "queued_turn" })]],
+    ["queued, with no time from T3", [ready, typed("merge", { inputIntent: "queued_turn" })]],
     ["promoted from the queue", [ready, typed("merge", { inputIntent: "promoted_queued_to_steer" })]],
     ["no intent", [ready, typed("merge", { inputIntent: undefined })]],
     ["typed before the message ended", [said(`${ref} is ready.`, 1, { completedAt: at(6) }), typed("merge")]],
@@ -234,8 +300,10 @@ test("a bare merge counts only right after the agent's whole message that names 
     hear(pr, items);
     expect([label, await recordMerge(pr, "merge")]).toEqual([label, expect.stringContaining("Ask the user which PR to merge")]);
   }
+  hear(pr, [said("#43 is ready."), typed("merge")]);
+  expect(await recordMerge(pr, "merge")).toContain(`means example/product#43, not ${ref}`);
   hear(pr, [ready, typed("merge")]);
-  expect(await recordMerge(pr, "merge", "--pr", ref, "--pr", "example/product#43")).toContain("Ask the user which PR to merge");
+  expect(await recordMerge(pr, "merge", "--pr", ref, "--pr", "example/product#43")).toContain(`means ${ref}, not example/product#43`);
   expect(await recordMerge(pr, "merge")).toBe("ok");
   expect(await merging(pr)).toBeUndefined();
 });
@@ -252,6 +320,16 @@ test("a list covers exactly the PRs it names, recorded once, and one message is 
   expect(await recordMerge(pr, list, "--pr", ref, "--pr", "example/product#43")).toContain("already recorded");
 });
 
+test("ship em covers the PRs that the message left open, together, and no other", async () => {
+  const pr = await supervised(); passAt(pr, head, { pr: 43 });
+  hear(pr, [said(`${ref} and #43 are ready, after #41.`), typed("Ship em when green")]);
+  (pr as { pulls?: ReadPulls }).pulls = github({ "#41": { closedAt: at(0) } });
+  expect(await recordMerge(pr, "Ship em when green", "--pr", ref, "--pr", "example/product#41")).toContain("not example/product#41");
+  expect(await recordMerge(pr, "Ship em when green", "--pr", ref, "--pr", "example/product#43")).toBe("ok");
+  expect([await merging(pr), await merging(pr, { number: 43 })]).toEqual([undefined, undefined]);
+  expect(await merging(pr, { number: 41 })).toBeDefined();
+});
+
 test("a bare number counts only for the checkout's own repository as Git reads it", async () => {
   const pr = await supervised();
   hear(pr, [typed("merge #42")]);
@@ -264,7 +342,9 @@ test("a bare number counts only for the checkout's own repository as Git reads i
 test("a merge word the user followed with another message before it was recorded is spent; a later command leaves it", async () => {
   const pr = await supervised();
   hear(pr, [typed("merge #42"), typed("hold on, look at this", { attachments: [{ type: "image", name: "a.png" }] }, 6)]);
-  expect(await recordMerge(pr, "merge #42")).toContain('typed "hold on, look at this" after "merge #42"');
+  expect(await recordMerge(pr, "merge #42")).toContain('said "hold on, look at this" after "merge #42"');
+  hear(pr, [typed("merge #42"), typed("no", { messageId: "m-same" }, 5)]);
+  expect(await recordMerge(pr, "merge #42")).toContain('said "no" after "merge #42"');
   hear(pr, [typed("merge #42"), typed("mode supervised", {}, 6)]);
   expect(await recordMerge(pr, "merge #42")).toBe("ok");
 });
@@ -290,13 +370,44 @@ test("a Keep it open newer than the word holds the merge, and an older one gives
   expect(await merging(pr)).toContain('chose "Keep it open"');
 });
 
-test("a dream PR keeps its card, and a PR another login opened needs its name in the message", async () => {
-  const pr = await spoken();
-  expect(await merging(pr, { pull: { branch: "dream/2026-10-25" } })).toContain("is a dream PR");
-  expect(await merging(pr, { pull: { author: "renovate[bot]" } })).toBeUndefined();
+test("a typed word counts for a dream PR as the card does, while a grant from another thread does not", async () => {
+  const dream = { pull: { branch: "dream/2026-10-25" } };
+  const pr = await spoken("merge when happy", [said(`${ref} is ready.`)]);
+  expect(await merging(pr, dream)).toBeUndefined();
+  const lane = await supervised();
+  lane.t3.threads = async () => [thread, { id: "mcp:lane", lineage: { parentThreadId: thread.id } }].map((one) => ({ title: "t", projectId: "p", status: "idle", ...one }));
+  inMode(lane, "full");
+  expect(await merging(lane, { ...dream, thread: "mcp:lane" })).toContain("is a dream PR");
+  expect(await merging(lane, { thread: "mcp:lane" })).toBeUndefined();
+});
+
+test("a PR another login opened needs its name in the message", async () => {
+  expect(await merging(await spoken(), { pull: { author: "renovate[bot]" } })).toBeUndefined();
   const bare = await spoken("ship it", [said(`${ref} is ready.`)]);
   expect(await merging(bare)).toBeUndefined();
   for (const author of ["renovate[bot]", undefined]) expect(await merging(bare, { pull: { author } })).toContain("needs the person who runs this machine's word");
+});
+
+test("in a repository that skips the gate, a later head needs a PR of this machine's login; for another login's PR the word covers the head it was recorded at", async () => {
+  const pr = await spoken();
+  expect(ledgerDecisions(pr).at(-1)!.where.heads).toEqual({ [ref]: head });
+  const other = { author: "renovate[bot]" };
+  expect(await merging(pr, { exempt: true, pull: other })).toBeUndefined();
+  expect(await merging(pr, { exempt: true, head: nextHead })).toBeUndefined();
+  expect(await merging(pr, { exempt: true, head: nextHead, pull: other })).toContain("needs the person who runs this machine's word");
+  const unread: Checkout & { pulls?: ReadPulls } = await supervised();
+  unread.pulls = github({ "#42": "unreadable" });
+  hear(unread, [typed("merge #42")]);
+  expect(await recordMerge(unread, "merge #42")).toBe("ok");
+  expect(await merging(unread, { exempt: true, pull: other })).toBeDefined();
+});
+
+test("an unreadable close time makes the word not count and the refusal names the card; a grant that allows the merge never reads it", async () => {
+  const pr = await spoken();
+  const closed = new Error("HTTP 502");
+  expect(await merging(pr, { closed })).toContain("Otherwise ask them on a merge card");
+  inMode(pr, "full");
+  expect(await merging(pr, { closed })).toBeUndefined();
 });
 
 test("a word ends when the PR closes, never reaches a PR opened after it, and ends with its void", async () => {
@@ -323,17 +434,116 @@ test("the hook reads the PR from the typed message itself, so a row for another 
   expect(await merging(pr)).toBeDefined();
 });
 
-test("the gate's GitHub reader finds the last close on any page, and refuses when it cannot read one", async () => {
-  const page = (events: object[]) => events;
-  const pages: Record<string, unknown> = { 1: page([{ event: "closed", created_at: at(1) }, ...Array(99).fill({ event: "labeled", created_at: at(1) })]), 2: page([{ event: "closed", created_at: at(3) }, { event: "reopened", created_at: at(4) }]) };
-  const io = (api: (path: string) => Promise<unknown>) => githubGateIO({}, async () => [], api, async () => [], "/nonexistent");
-  const seen: string[] = [];
-  expect(await io(async (path) => { seen.push(path); return pages[path.split("page=").at(-1)!]; }).closedAt!("example/product", 42)).toBe(Date.parse(at(3)));
-  expect(seen).toEqual([1, 2].map((number) => `repos/example/product/issues/42/events?per_page=100&page=${number}`));
-  expect(await io(async () => []).closedAt!("example/product", 42)).toBeUndefined();
-  await expect(io(async () => undefined).closedAt!("example/product", 42)).rejects.toThrow("cannot read when");
-  await expect(io(async () => Array(100).fill({ event: "labeled" })).closedAt!("example/product", 42)).rejects.toThrow("too many events");
+test("the gate's GitHub reader asks for the last close only, and refuses when it cannot read it", async () => {
+  // Captured from gh api graphql on a merged PR and on an open one.
+  const answer = (nodes: object[]) => ({ data: { repository: { pullRequest: { timelineItems: { nodes } } } } });
+  const io = (reply: unknown, calls: string[][] = []) => githubGateIO({}, async () => [], async (...call) => { calls.push(call); return reply; }, async () => [], "/nonexistent");
+  const calls: string[][] = [];
+  expect(await io(answer([{ createdAt: at(3) }]), calls).closedAt!("example/product", 42)).toBe(Date.parse(at(3)));
+  expect(calls[0]!.join(" ")).toMatch(/^graphql .*timelineItems\(last: 1, itemTypes: \[CLOSED_EVENT\]\).* owner=example -f name=product -F number=42$/);
+  expect(await io(answer([])).closedAt!("example/product", 42)).toBeUndefined();
+  for (const unreadable of [undefined, { data: { repository: null } }]) await expect(io(unreadable).closedAt!("example/product", 42)).rejects.toThrow("cannot read when");
 });
+
+const queued = (text: string, ran: number, fields: Partial<Item> = {}) => typed(text, { inputIntent: "queued_turn", runId: "run-2", ...fields }, ran);
+const ranAt = (minute: number, requested: number) => [{ userMessageId: `m-${minute}`, requestedAt: at(requested) }];
+const working = [typed("fix it", { runId: "run-1" }, 1), said(`${ref} is ready.`, 2, { runId: "run-1" })];
+
+test("a queued command counts from the time the user typed it, so a later steer or card answer still beats it", async () => {
+  for (const text of ["merge #42", "merge when happy"]) {
+    const pr = await supervised();
+    hear(pr, [...working, said("#43 is up.", 6, { runId: "run-1" }), queued(text, 9)], thread, ranAt(9, 4));
+    expect([text, await recordMerge(pr, text)]).toEqual([text, "ok"]);
+    expect(ledgerDecisions(pr).at(-1)!.at).toBe(at(4));
+    expect(await merging(pr)).toBeUndefined();
+    const beaten = await supervised();
+    for (const later of [typed("wait, don't", { inputIntent: "steer", runId: "run-1" }, 6), card("Keep it open", 6, `Merge ${ref} at ${head}?`)]) {
+      hear(beaten, [...working, later, queued(text, 9)], thread, ranAt(9, 4));
+      expect([text, await recordMerge(beaten, text)]).toEqual([text, expect.stringContaining("so the older message merges nothing now")]);
+    }
+  }
+  const held = await supervised();
+  decided(held, { id: "d-held", at: at(6), answer: quote("Keep it open"), where: { thread: "thread-2", message: "card:1", machine: "box" } });
+  hear(held, [...working, queued("merge #42", 9)], thread, ranAt(9, 4));
+  expect(await recordMerge(held, "merge #42")).toBe("ok");
+  expect(await merging(held)).toContain('chose "Keep it open"');
+});
+
+test("a queued switch counts from the time the user typed it too", async () => {
+  const pr = await checkout();
+  append(pr, { type: "mode", mode: "supervised", for: "thread-1", words: quote("mode supervised"), thread: "thread-1", message: "card:0", machine: "box", at: at(6) });
+  hear(pr, [...working, queued("$mode-full", 9)], thread, ranAt(9, 4));
+  expect(await setMode(pr, "full", "$mode-full")).toContain("newer than this one");
+  hear(pr, [...working, queued("$mode-full", 9)], thread, ranAt(9, 7));
+  expect(await setMode(pr, "full", "$mode-full")).toBe("ok");
+});
+
+test("a queued command without its time counts only when the user said nothing else since the turn it waited behind began, and never by a message on screen", async () => {
+  for (const intent of ["queued_turn", "promoted_queued_to_steer"] as const) {
+    const waiting = (text: string) => queued(text, 9, intent === "queued_turn" ? {} : { inputIntent: intent, runId: "run-1" });
+    const pr = await supervised();
+    for (const between of [typed("and the docs", { inputIntent: "steer", runId: "run-1" }, 3), card("Blue", 3)]) {
+      hear(pr, [...working, between, waiting("merge #42")]);
+      expect([intent, await recordMerge(pr, "merge #42")]).toEqual([intent, expect.stringContaining("so the older message merges nothing now")]);
+    }
+    hear(pr, [...working, waiting("merge when happy")]);
+    expect(await recordMerge(pr, "merge when happy")).toContain("no finished message of yours was on screen");
+    decided(pr, { id: "d-held", at: at(3), answer: quote("Keep it open"), where: { thread: "thread-2", message: "card:1", machine: "box" } });
+    hear(pr, [...working, waiting("merge #42")]);
+    expect(await recordMerge(pr, "merge #42")).toBe("ok");
+    expect(ledgerDecisions(pr).at(-1)!.at).toBe(at(1));
+    expect(await merging(pr)).toContain('chose "Keep it open"');
+    hear(pr, [...working, waiting("mode full")]);
+    expect(await setMode(pr, "full", "mode full")).toBe("ok");
+  }
+});
+
+test("a steer mid-turn is taken back by a message queued after it, though T3 gives no time for that one", async () => {
+  const pr = await supervised();
+  hear(pr, [...working, typed("merge #42", { inputIntent: "steer", runId: "run-1" }, 5), queued("no, wait", 9, { inputIntent: "promoted_queued_to_steer", runId: "run-1" })]);
+  expect(await recordMerge(pr, "merge #42")).toContain('said "no, wait" after');
+});
+
+test("a bare command answers the last thing said before it was typed, also when that was a queued message", async () => {
+  const pr = await supervised();
+  hear(pr, [...working, queued("and #43?", 4, { inputIntent: "promoted_queued_to_steer", runId: "run-1" }), typed("merge", { inputIntent: "steer", runId: "run-1" }, 5)]);
+  expect(await recordMerge(pr, "merge")).toContain("no finished message of yours was on screen");
+});
+
+test("a later card answer ends an unrecorded command, unless it is the same choice; T3's relay of a card answer is no word of its own", async () => {
+  const pr = await supervised();
+  for (const answer of ["Wait", "Keep it open"]) {
+    hear(pr, [typed("merge #42"), card(answer, 6)]);
+    expect(await recordMerge(pr, "merge #42")).toContain(`said "${answer}" after "merge #42"`);
+  }
+  hear(pr, [typed("mode full"), card("mode auto", 6)]);
+  expect(await setMode(pr, "full", "mode full")).toContain('said "mode auto" after');
+  hear(pr, [typed("mode full"), card("mode full (Recommended)", 6), typed("Which mode? mode full", { messageId: "async-answer:r-6" }, 7)]);
+  expect(await setMode(pr, "full", "mode full")).toBe("ok");
+  hear(pr, [typed("merge #42"), card("Merge (Recommended)", 6)]);
+  expect(await recordMerge(pr, "merge #42")).toBe("ok");
+});
+
+test("a typed switch is stored in the form every engine reads, with the user's own text beside it", async () => {
+  const pr = await checkout();
+  hear(pr, [typed("switch mode to supervised")]);
+  expect(await setMode(pr, "supervised", "switch mode to supervised")).toBe("ok");
+  expect(JSON.parse(readFileSync(ledgerPath(pr.home), "utf8").trim())).toMatchObject({ type: "mode", mode: "supervised", words: quote("mode supervised"), typed: "switch mode to supervised" });
+});
+
+test("after a typed merge is recorded, hedge proof gate prints no merge question", async () => {
+  const pr = await checkout(); inMode(pr, "supervised");
+  pr.pullRequestState({ body: graded("non-critical", "medium"), author: "the-user" });
+  writeFileSync(join(pr.home, "../github/created"), JSON.stringify(at(0)));
+  await pr.commit("feature.txt", "new\n");
+  await reviewHead(pr);
+  await pr.hedge("require", "--none", "--reason", "docs only");
+  expect((await pr.hedge("gate")).output).toContain("merge question (thread thread-1)");
+  hear(pr, [typed("merge #42")]);
+  expect(await recordMerge(pr, "merge #42")).toBe("ok");
+  const gate = await pr.hedge("gate");
+  expect([gate.code, gate.output.includes("merge question"), gate.output.includes("typed merge:")]).toEqual([0, false, false]);
+}, 60_000);
 
 test("both commands read the typed words through Hedge's own T3 reader when no reader is given", async () => {
   const pr = await supervised();

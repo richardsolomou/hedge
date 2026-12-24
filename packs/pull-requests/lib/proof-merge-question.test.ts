@@ -157,7 +157,7 @@ test("a dream PR under an inherited mode full still prints the merge question, a
   pr.pullRequestState({ headRef: "dream/nightly-notes" });
   const dream = await pr.hedge("gate");
   expect(dream.code).toBe(0);
-  expect(afterCard(dream.output)).toEqual([`merge question (thread thread-1): ${mergeCardQuestion(ref, head)}`]);
+  expect(afterCard(dream.output)).toEqual([`merge question (thread thread-1): ${mergeCardQuestion(ref, head)}`, typedStep]);
   pr.pullRequestState({ headRef: "feature" });
   const plain = await pr.hedge("gate");
   expect(plain.code).toBe(0);
@@ -240,7 +240,7 @@ test("the merge question reuses the T3 lineage the gate read, and makes no T3 ca
   };
   const gate = await pr.hedge("gate");
   expect(gate.code).toBe(0);
-  expect(afterCard(gate.output)).toEqual([`merge question (thread thread-1): ${mergeCardQuestion(ref, head)}`]);
+  expect(afterCard(gate.output)).toEqual([`merge question (thread thread-1): ${mergeCardQuestion(ref, head)}`, typedStep]);
 });
 
 test("the merge question reads the ledger the gate judged plus the pass it shared, so GitHub going down after the pass changes nothing", async () => {
@@ -303,7 +303,7 @@ test("a dream label added while the judge reads still prints the merge question 
   pr.env.HEDGE_PROOF_JUDGE = `cat >/dev/null; echo '[{"name":"dream"}]' > "${githubFile(pr, "labels-42")}"; echo '${verdict()}'`;
   const gate = await pr.hedge("gate");
   expect(gate.code).toBe(0);
-  expect(afterCard(gate.output)).toEqual([`merge question (thread thread-1): ${mergeCardQuestion(ref, head)}`]);
+  expect(afterCard(gate.output)).toEqual([`merge question (thread thread-1): ${mergeCardQuestion(ref, head)}`, typedStep]);
 });
 
 test("under a mode full grant for the repository, a PR by the signed-in GitHub user prints no merge question, one by someone else prints it, and an unread login prints it as unavailable", async () => {

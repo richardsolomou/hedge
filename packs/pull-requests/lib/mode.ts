@@ -3,7 +3,6 @@ import { isSlackStart, recordedSlackStart } from "../../base/lib/slack-started.t
 import { answeredCap, matchThread, t3CliRunner, withT3Session, type RunT3Cli, type ShellThread, type T3Deadline, type T3SessionOptions } from "../../base/lib/t3/index.ts";
 import { sameThread, type Env, type LedgerEvent, type ModeGrant, type RepoGrant } from "./decision-ledger.ts";
 import { normalized } from "./proof-answers.ts";
-import { typedIn, typedMode } from "./typed-command.ts";
 
 export const modes = ["supervised", "auto", "full"] as const;
 export type Mode = (typeof modes)[number];
@@ -144,7 +143,7 @@ export async function startedFromSlack(home: string, thread: string | undefined,
   return (await slackStartOf(home, thread, threads)) !== undefined;
 }
 
-const isGrant = (event: LedgerEvent): event is ModeGrant => event.type === "mode" && "for" in event && (grantedBy(event.words) ?? typedMode(typedIn(event.words))) === event.mode;
+const isGrant = (event: LedgerEvent): event is ModeGrant => event.type === "mode" && "for" in event && grantedBy(event.words) === event.mode;
 export const isRepoGrant = (event: LedgerEvent): event is RepoGrant => event.type === "mode" && "repo" in event && grantedBy(event.words) === event.mode;
 const reach = (scope: string) => scope === "*" ? 0 : scope.endsWith("/*") ? 1 : 2;
 

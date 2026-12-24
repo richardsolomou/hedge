@@ -1,8 +1,8 @@
-import { appendHeard, answeredAt, heardInThread, ledgerOf, refuseSlackStart, type DecisionContext } from "./decision-cli.ts";
+import { appendHeard, answeredAt, heardInThread, ledgerOf, refuseSlackStart, takenBack, type DecisionContext } from "./decision-cli.ts";
 import { runIn } from "./pr-ci.ts";
 import { isScope, sameThread, thisMachine, type ModeGrant, type RepoGrant } from "./decision-ledger.ts";
 import { askedFor, chainOf, covers, grantedBy, grantFor, grantOf, isMode, isRepoGrant, modeChoices, modeLabel, modeLine, modeQuestion, modes, newerGrant, NoMode, readModeLedger, newestRepoGrants, rememberingThreads, repoAskedFor, repoFullDisclosure, repoModeQuestion, repoQuestionStart, disclosesFull, slackStartOf, stricter, commandT3, t3Threads, threadMode, threadModeOf, type Mode, type ReadThreads } from "./mode.ts";
-import { takenBack, typedMode } from "./typed-command.ts";
+import { notTypedHere, typedMerge, typedMode } from "./typed-command.ts";
 
 export type ModeContext = DecisionContext & { threads?: ReadThreads; repository?: () => string | undefined };
 
@@ -26,9 +26,10 @@ cannot be read, or the decision ledger cannot be read, the thread has no mode: s
 
 set records the user's own switch. When the user typed one in the thread, run set at once with --thread <that thread> and
 their whole message, such as --words '<date> "mode full"', and ask no card. It counts when it is the whole message:
-"mode full", "full mode", "$mode-full" or "/mode-full", the same for auto and supervised, with an optional "please",
-"switch to" and one ending full stop. They must have typed it in that thread on this machine, with nothing attached,
-and typed nothing after it but another command. It covers that thread and the lanes it starts. With --for or --repo,
+"mode full", "full mode", "$mode-full", "/mode-full", "switch mode to full" or "go mode full", the same for auto and
+supervised, with an optional "please", "switch to", an opening such as "ok," and one ending full stop. They must have
+typed it in that thread on this machine, with nothing attached, and said nothing after it, typed or on a card, but the
+same choice or another command. A queued message counts from when they typed it. It covers that thread and the lanes it starts. With --for or --repo,
 in a thread that Slack started, and for any other words, only their answer on your question tool counts: ask
 "Which mode should thread <id> run in?" with the options "mode supervised", "mode auto", and "mode full", where <id>
 is the thread the mode is for. Describe "mode full" as "Merges every pull request on its own, also in repositories that
@@ -115,15 +116,15 @@ async function heardAnswer(mode: Mode, words: string, thread: string, question: 
     const typed = typedMode(heard.text);
     if (!typed) throw new Error(`"${heard.text}" is a typed message. One switches a mode only when the whole message is the switch, such as "mode ${mode}"; ${ask}`);
     if (typed !== mode) throw new Error(`The user typed "${heard.text}", not "mode ${mode}"`);
-    if (!heard.here) throw new Error(`"${heard.text}" is a typed message that counts only when the user typed it in this thread on this machine, with nothing attached, not one relayed, delegated, scheduled, inherited or moved here; ${ask}`);
-    const later = takenBack(heard.later, mode);
-    if (later !== undefined) throw new Error(`The user typed "${later}" after "${heard.text}", so the older message switches nothing now. When hedge mode show already prints this mode, go on; otherwise ${ask}`);
+    if (!heard.here) throw notTypedHere(heard.text, `To switch the mode, ${ask}`);
+    const later = takenBack(heard.later, ({ source, text }) => source === "question" ? grantedBy(text) === mode : typedMode(text) === mode || typedMerge(text) !== undefined);
+    if (later) throw new Error(`The user said "${later.text}" after "${heard.text}", so the older message switches nothing now. When hedge mode show already prints this mode, go on; otherwise ${ask}`);
     await refuseSlackStart(context, thread);
-    return { heard, ask, said: `${heard.at.slice(0, 10)} "${heard.text}"` };
+    return { heard, ask, said: { words: `${heard.at.slice(0, 10)} "mode ${mode}"`, typed: heard.text } };
   }
   if (!answers(heard.answered)) throw new Error(`The user chose "${heard.text}" on a question that does not start with "${start}"; ${ask}`);
   if (grantedBy(heard.text) !== mode || grantedBy(words) !== mode) throw new Error(`The user chose "${heard.text}", not "mode ${mode}"`);
-  return { heard, ask, said: words };
+  return { heard, ask, said: { words } };
 }
 
 async function set(parsed: Parsed, context: ModeContext) {
@@ -142,7 +143,7 @@ async function set(parsed: Parsed, context: ModeContext) {
     throw new Error(`Thread ${target} was not started by thread ${thread}, so the user's answer there does not reach it. Ask in thread ${target}`);
   }
   const ledger = ledgerOf(context);
-  const grant: ModeGrant = { type: "mode", mode, for: target, words: said, thread: heard.thread, message: heard.id, machine: thisMachine(context.env), at: answeredAt(heard) };
+  const grant: ModeGrant = { type: "mode", mode, for: target, ...said, thread: heard.thread, message: heard.id, machine: thisMachine(context.env), at: answeredAt(heard) };
   const events = await ledger.read();
   const same = events.find((event): event is ModeGrant => event.type === "mode" && "for" in event && event.message === grant.message && sameThread(event.thread, grant.thread) && sameThread(event.for, target));
   const newer = same ? undefined : newerGrant(events, grant, chain, lost);
