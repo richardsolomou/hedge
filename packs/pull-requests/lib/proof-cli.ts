@@ -1,7 +1,7 @@
 import { closeSync, existsSync, openSync, statSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
-import { askGap, gapCardRef, levelLockDirectory, pinnedLevel, pullRequestDirectory, savedFindings, summaryGaps, authorOf, ciRunningCode, readDecisions, finishReview, requireClosingMode, listStanding, panelCommit, proofDirectory, readJson, readOwed, recordGap, recordGapCommand, recordStanding, requireRoundChoice, requireNone, requireProofs, requireReservation, respondToReview, reuseProof, reviewDirectory, reviewLabel, reviewNames, reviewRecords, reviewRoots, roundId, saveProof, startReview, storeCapturedFindings, unfinishedReview, writeJson, markRecorded, readReservation, recordReceipt, roundDirectories, unrecordedElsewhere, recordFailure, recordMalformed, dropFinalRead, droppedFinalReads, type Reservation, type CapturedBy, type ProofIdentity, type GapProof, type ProofSummary } from "./proof.ts";
+import { askGap, finishedReviews, gapCardRef, levelLockDirectory, pinnedLevel, pullRequestDirectory, savedFindings, summaryGaps, authorOf, ciRunningCode, readDecisions, finishReview, requireClosingMode, listStanding, panelCommit, proofDirectory, readJson, readOwed, recordGap, recordGapCommand, recordStanding, requireRoundChoice, requireNone, requireProofs, requireReservation, respondToReview, reuseProof, reviewDirectory, reviewLabel, reviewNames, reviewRecords, reviewRoots, roundId, saveProof, startReview, storeCapturedFindings, unfinishedReview, writeJson, markRecorded, readReservation, recordReceipt, roundDirectories, unrecordedElsewhere, recordFailure, recordMalformed, dropFinalRead, droppedFinalReads, type Reservation, type CapturedBy, type ProofIdentity, type GapProof, type ProofSummary } from "./proof.ts";
 import { answerNumbers, earlierAnswers, triageRule, type FinishedRead } from "./proof-findings.ts";
 import { ledgerRoot, type PullHead } from "./proof-store.ts";
 import { AnswerTaken, appendHeard, appendOnce, decideAlone, hearUser, ledgerHolds, ledgerOf, modesOf } from "./decision-cli.ts";
@@ -9,6 +9,7 @@ import { fold, gateEngineVersion, keptOwed, refText, tierOf, usersAcceptance, th
 import { LedgerUnavailable } from "./decision-store.ts";
 import { autonomyOf, gradeOf, type Grade } from "./proof-autonomy.ts";
 import { commandT3, NoMode, rememberingThreads, t3Threads, type Mode, type Modes, type ReadThreads } from "./mode.ts";
+import { checkoutRepository } from "./mode-cli.ts";
 import { ciOf, readComment, readPullRequest, restJson, runIn, type PullRequest } from "./pr-ci.ts";
 import { isCommitSha } from "./proof-end-table.ts";
 import { askModelOrClaude, family, isQuotaExhausted, otherFamily, modelLabel, quotaExitCode, readRubric, reviewerRow, sessionFamily, skillReferences, verifyRow, type Family, type Usage } from "./proof-models.ts";
@@ -97,8 +98,12 @@ start the question with "Run one more review round? <owner/repo>#<n>:", with the
 its URL, and the same two options. Only their choice of "Run one more round" there counts, quoted with the date they
 gave it (quote the full label when it ends with " (Recommended)"), for example
 --override '2026-10-24 "Run one more round"'. --thread names the T3 thread where they answered and defaults to this
-one (T3CODE_THREAD_ID). A typed message, a refusal, or a general rule, such as "ship everything autonomously", does
-not answer a round. The question names the PR, and an answer to the question of another PR does not count. The
+one (T3CODE_THREAD_ID). The user's own message counts too, in every mode, when it is only a request such as "run one
+more round for owner/repo#12", "please run another review round on #12" or the PR's URL, with an optional full stop:
+typed by them in this thread on this machine, with nothing attached, after the PR's last finished round, once. #12
+alone counts only for the repository of this checkout, as Git reads it, never as --repo names it. In mode auto and mode
+full it does not count right after your message that asks the round question. Any other typed message, a refusal, or a
+general rule, such as "ship everything autonomously", does not answer a round. The question names the PR, and an answer to the question of another PR does not count. The
 answer lands in the decision ledger as a 👤 review decision; one answer records one decision and starts one round.
 The round keeps the decision. List decisions with hedge decision list.
 A round starts only once its decision is in the ledger. A round that holds a decision stays reserved until the
@@ -1374,8 +1379,10 @@ async function decisionOf(options: Map<string, string>, head: ProofIdentity, con
   const mode = () => read ??= context.modes(head.repository).then(({ mode }) => mode);
   const words = options.get("--override");
   if (words === undefined) return { mode };
-  await mode();
-  const decision = await hearUser({ class: "review", prs: [head], mark: "👤", words, thread: options.get("--thread"), fits: (heard) => requireRoundChoice(heard, head) }, context, ledgerOf(context));
+  // A typed request may name the PR by number only for the checkout's own repository: read it from Git, never from --repo.
+  const finished = (await finishedReviews(context.home, head)).at(-1)?.finishedAt;
+  const facts = { mode: await mode(), checkout: checkoutRepository({ cwd: context.cwd, env: context.env }), lastRound: finished === undefined ? undefined : Number(finished / 1_000_000n) };
+  const decision = await hearUser({ class: "review", prs: [head], mark: "👤", words, thread: options.get("--thread"), fits: (heard) => requireRoundChoice(heard, head, facts) }, context, ledgerOf(context));
   return { mode, decision };
 }
 

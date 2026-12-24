@@ -601,9 +601,32 @@ export function askGap(identity: ProofIdentity, kind: string, reason: string, au
   return `Ask the user with your question tool. Question: "${gapQuestion(identity, kind, reason)}" Options: "${acceptGapOption}", "${keepGapOption}". When they choose "${acceptGapOption}", run ${recordGapCommand(identity, kind)}`;
 }
 
-export function requireRoundChoice(answer: HeardAnswer, ref: PrRef) {
+/**
+ * The user's own request for a round, the whole message: "(please) run one more|another (review) round for|on <PR>",
+ * with an optional full stop. "full" when <PR> is owner/repo#n or its URL, "bare" when it is #n.
+ */
+export function roundRequestFor(words: string, ref: PrRef): "full" | "bare" | undefined {
+  const named = /^(?:please )?run (?:one more|another) (?:review )?round (?:for|on) (\S+?)\.?$/.exec(words.trim().replace(/\s+/g, " ").toLowerCase())?.[1];
+  const full = [`${ref.repository}#${ref.pr}`, `https://github.com/${ref.repository}/pull/${ref.pr}`].map((text) => text.toLowerCase());
+  return named === undefined ? undefined : full.includes(named) ? "full" : named === `#${ref.pr}` ? "bare" : undefined;
+}
+
+/** What a typed round request needs beyond its words: the thread's mode, the checkout's repository read from Git, and when the PR's last round finished (ms). */
+export type RoundFacts = { mode: Mode; checkout?: string; lastRound?: number };
+
+function typedRoundRequest(answer: HeardAnswer, ref: PrRef, facts: RoundFacts, ask: string) {
+  const request = roundRequestFor(answer.words, ref);
+  if (!request) throw new Error(`"${answer.words}" is a message the user typed. Only their answer to your question tool counts, or their own message that is only "run one more round for ${ref.repository}#${ref.pr}". ${ask}`);
+  if (!answer.here) throw new Error(`"${answer.words}" counts only as a message the user typed in this thread on this machine, with nothing attached, not one relayed, delegated, scheduled, inherited or moved here. ${ask}`);
+  if (request === "bare" && facts.checkout?.toLowerCase() !== ref.repository.toLowerCase()) throw new Error(`"${answer.words}" names the PR by its number alone, which counts only for this checkout's own repository (${facts.checkout ?? "unreadable from Git"}), not ${ref.repository}. Ask the user to name ${ref.repository}#${ref.pr} in full`);
+  if (facts.lastRound === undefined || !(Date.parse(answer.at) > facts.lastRound)) throw new Error(`"${answer.words}" counts only when typed after the PR's last finished round, and this message is older or the PR has none. Run the reads the budget allows first`);
+  if (facts.mode !== "supervised" && normalized(answer.answered).includes(normalized(roundQuestion))) throw new Error(`"${answer.words}" came right after your message that asks "${roundQuestion}", and this thread runs ${ref.repository} in mode ${facts.mode}, where you never ask for a round: it does not count. Decide within the caps, or stop`);
+  return { question: `The user's typed request for one more review round of ${ref.repository}#${ref.pr}` };
+}
+
+export function requireRoundChoice(answer: HeardAnswer, ref: PrRef, facts: RoundFacts) {
   const ask = `Ask the question that hedge proof printed, which starts "${roundQuestion} ${cardLabel(ref)}:", with the PR as owner/repo#n, a Markdown link or its URL, and the options "${runOption}" and "${stopOption}"`;
-  if (answer.source !== "question") throw new Error(`"${answer.words}" is a message the user typed. Only their answer to your question tool counts. ${ask}`);
+  if (answer.source !== "question") return typedRoundRequest(answer, ref, facts, ask);
   if (!isRoundCardFor(answer.answered, ref)) throw new Error(`"${answer.words}" answers another question ("${answer.answered}"). ${ask}`);
   if (!choseOption(runOption, answer.words)) throw new Error(`The user chose "${answer.words}", not "${runOption}". Stop the review loop`);
 }

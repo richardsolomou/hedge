@@ -1,0 +1,172 @@
+import { afterEach, expect, test } from "bun:test";
+import { existsSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { recordSlackStart } from "../../base/lib/slack-started.ts";
+import { readThreadWords, type TurnItem } from "../../../src/integrations/t3/index.ts";
+import { modeCommand } from "./mode-cli.ts";
+import { checkout, cleanFixtures, finishRound, graded, inMode, ledgerDecisions, type Checkout } from "./proof-testing.ts";
+import { roundRequestFor } from "./proof.ts";
+
+afterEach(cleanFixtures);
+
+const ref = "example/product#42";
+const request = `run one more round for ${ref}`;
+type Item = TurnItem["item"];
+const at = (offset: number) => new Date(Date.now() + offset).toISOString();
+const said = (text: string, when = at(60_000)): TurnItem => ({ visibility: "local", item: { type: "assistant_message", text, startedAt: when, updatedAt: when } });
+const typed = (text: string, fields: Partial<Item> = {}, visibility: string | null = "local", when = at(60_000)): TurnItem => ({
+  ...visibility === null ? {} : { visibility },
+  item: { id: "item-m", messageId: "m", type: "user_message", createdBy: "user", creationSource: "web", text, attachments: [], startedAt: when, updatedAt: when, ...fields },
+});
+const thread = { id: "mcp:thread-1" };
+
+// Hedge's own T3 reader over a T3-shaped bounded thread, as hedge proof review reads it.
+function hear(pr: Checkout, items: TurnItem[], projectionThread: object | null = thread) {
+  const client = {
+    getShell: async () => ({ projects: [], threads: [thread] }), call: async () => ({ projects: [], threads: [] }),
+    get: async () => ({ projection: { visibleTurnItems: items, ...projectionThread ? { thread: projectionThread } : {} }, historyCursor: null, hasMoreHistory: false }),
+  };
+  pr.reader.words = () => readThreadWords(client as never, "thread-1", join(pr.home, "no-state.sqlite"));
+}
+
+// A PR at its cap: review level low allows two reads, and both finished.
+async function atCap(mode: "supervised" | "auto" | "full" = "supervised") {
+  const pr = await checkout(); inMode(pr, mode);
+  pr.pullRequestState({ body: graded("non-critical", "low") });
+  const head = await pr.commit("feature.txt", "new\n");
+  await pr.hedge("review-start", "--scope", "full"); await finishRound(pr, "1");
+  await pr.hedge("review-start", "--scope", "fixes", "--base", head);
+  writeFileSync(join(pr.repository, "findings.md"), "No findings.\n");
+  await pr.hedge("review-finish", "--round", "2", "--reviewer", "gpt-6.1-sol", "findings.md");
+  return { pr, head };
+}
+// A refusal throws; read it as exit 1 with its message.
+const settle = (run: Promise<{ code: number; output: string }>) => run.catch((error: Error) => ({ code: 1, output: error.message }));
+const override = (pr: Checkout, head: string, words: string, ...more: string[]) => settle(pr.hedge("review-start", "--scope", "fixes", "--base", head, "--override", `2026-10-25 "${words}"`, ...more));
+const started = (pr: Checkout) => existsSync(join(pr.pullRequest, "reviews/3"));
+
+test("the request is the whole message: please, another, review and on are allowed, with the PR as owner/repo#n, its URL or #n and an optional full stop", () => {
+  const pr = { repository: "example/product", pr: 42 };
+  const read = (words: string) => roundRequestFor(words, pr) ?? "none";
+  expect(["run one more round for example/product#42", "Please run another review round on https://github.com/example/product/pull/42.", "Run one more round for  Example/Product#42"].map(read)).toEqual(["full", "full", "full"]);
+  expect(["run one more round for #42", "run another round on #42."].map(read)).toEqual(["bare", "bare"]);
+  expect([
+    "run one more round for #42 please", "don't run one more round for #42", "> run one more round for #42", "run one more round for 42",
+    "run one more round for product#42", "run one more round for [example/product#42](https://github.com/example/product/pull/42)",
+    "run one more round for #43", "run one more round for other/product#42", "run one more round for #42\nnot yet", "rսn one more round for #42", "yes",
+  ].map(read)).toEqual(Array(11).fill("none"));
+});
+
+test("the user's own request starts one round past the cap in every mode, needs no question before it, and is stored as a 👤 review decision", async () => {
+  for (const mode of ["supervised", "auto", "full"] as const) {
+    const { pr, head } = await atCap(mode);
+    expect((await settle(pr.hedge("review-start", "--scope", "fixes", "--base", head))).code).not.toBe(0);
+    hear(pr, [said("Round 2 is clean."), typed(request)]);
+    expect((await override(pr, head, request)).code).toBe(0);
+    expect(started(pr)).toBe(true);
+    expect(ledgerDecisions(pr).at(-1)).toMatchObject({ class: "review", mark: "👤", question: `The user's typed request for one more review round of ${ref}`, where: { thread: "mcp:thread-1", message: "m" } });
+  }
+}, 120_000);
+
+test("only a message the user typed in this thread on this machine counts: never an agent's, relayed, delegated, scheduled, inherited, moved, attached or relayed card answer, nor one with a field missing", async () => {
+  const { pr, head } = await atCap();
+  const refused: [string, TurnItem[], (object | null)?][] = [
+    ["an agent's message", [typed(request, { createdBy: "agent", creationSource: "mcp" })]],
+    ["a server relay", [typed(request, { creationSource: "server" })]],
+    ["a scheduled task", [typed(request, { scheduledTaskId: "task-1" })]],
+    ["an inherited fork item", [typed(request, {}, "inherited")]],
+    ["a synthetic item", [typed(request, {}, "synthetic")]],
+    ["no visibility", [typed(request, {}, null)]],
+    ["an attachment", [typed(request, { attachments: [{ type: "image", name: "a.png" }] })]],
+    ["no attachments field", [typed(request, { attachments: undefined })]],
+    ["attached context", [typed(request, { context: { records: [{ kind: "response" }] } })]],
+    ["a card answer relayed as a message", [typed(request, { messageId: "async-answer:r-1" })]],
+    ["no message id", [typed(request, { messageId: undefined })]],
+    ["a thread moved here from another machine", [typed(request)], { ...thread, linkOrigin: { sessionId: "s" } }],
+    ["no thread in the projection", [typed(request)], null],
+  ];
+  for (const [label, items, projectionThread] of refused) {
+    hear(pr, items, projectionThread);
+    const run = await override(pr, head, request);
+    expect([label, run.code, started(pr)]).toEqual([label, 1, false]);
+  }
+  hear(pr, [typed(request)], { ...thread, linkOrigin: null });
+  expect((await override(pr, head, request)).code).toBe(0);
+}, 120_000);
+
+test("a thread that Slack started counts no typed request", async () => {
+  const { pr, head } = await atCap("full");
+  await recordSlackStart(pr.home, "thread-1");
+  hear(pr, [typed(request)]);
+  const run = await override(pr, head, request);
+  expect(run.code).toBe(1);
+  expect(run.output).toContain("Slack started thread thread-1");
+}, 60_000);
+
+test("a card answer that spells the request is still a card answer: it counts only on the round card", async () => {
+  const { pr, head } = await atCap();
+  pr.choose(request, `Which lane goes next for ${ref}?`);
+  const run = await override(pr, head, request);
+  expect(run.code).toBe(1);
+  expect(run.output).toContain("answers another question");
+}, 60_000);
+
+test("#n alone counts only for the checkout's own repository as Git reads it, never as --repo names it, and not when Git cannot read it", async () => {
+  const { pr, head } = await atCap();
+  hear(pr, [typed("run one more round for #42")]);
+  await pr.git("remote", "set-url", "origin", "https://github.com/other/product.git");
+  const other = await override(pr, head, "run one more round for #42", "--repo", "example/product", "--pr", "42");
+  expect(other.code).toBe(1);
+  expect(other.output).toContain("counts only for this checkout's own repository (other/product), not example/product");
+  await pr.git("remote", "remove", "origin");
+  expect((await override(pr, head, "run one more round for #42", "--repo", "example/product", "--pr", "42")).output).toContain("(unreadable from Git)");
+  await pr.git("remote", "add", "origin", "https://github.com/example/product.git");
+  expect((await override(pr, head, "run one more round for #42", "--repo", "example/product", "--pr", "42")).code).toBe(0);
+  expect(started(pr)).toBe(true);
+}, 120_000);
+
+test("a request counts only when typed after the PR's last finished round, and once", async () => {
+  const { pr, head } = await atCap();
+  hear(pr, [typed(request, {}, "local", at(-3_600_000))]);
+  const early = await override(pr, head, request);
+  expect(early.code).toBe(1);
+  expect(early.output).toContain("after the PR's last finished round");
+  hear(pr, [typed(request)]);
+  expect((await override(pr, head, request)).code).toBe(0);
+  writeFileSync(join(pr.repository, "findings.md"), "No findings.\n");
+  await pr.hedge("review-finish", "--round", "3", "--reviewer", "gpt-6.1-sol", "findings.md");
+  const again = await override(pr, head, request);
+  expect(again.code).toBe(1);
+  expect(existsSync(join(pr.pullRequest, "reviews/4"))).toBe(false);
+}, 120_000);
+
+test("the same words never count for a merge, a gap, a level or a mode", async () => {
+  const { pr } = await atCap();
+  hear(pr, [typed(request)]);
+  const words = `2026-10-25 "${request}"`;
+  for (const args of [["--class", "merge"], ["--class", "proof-gap", "--kind", "live-run"], ["--class", "review"]]) {
+    const run = await settle(pr.decide("record", "--mark", "👤", ...args, "--pr", ref, "--words", words));
+    expect([args[1], run.code, run.output]).toEqual([args[1], 1, expect.stringContaining("is a message the user typed")]);
+  }
+  const fresh = await checkout(); inMode(fresh, "supervised");
+  fresh.pullRequestState({ body: graded("non-critical", "low") });
+  await fresh.commit("feature.txt", "new\n");
+  hear(fresh, [typed(request)]);
+  const level = await settle(fresh.hedge("level", "set", "high", "--message", "m"));
+  expect(level.code).toBe(1);
+  expect(level.output).toContain("is a message the user typed");
+  const printed: string[] = [];
+  const mode = await modeCommand(["set", "full", "--words", words], { home: pr.home, cwd: pr.repository, env: pr.env, print: (text) => printed.push(text), threads: () => pr.t3.threads(), threadWords: pr.reader.words })
+    .then((code) => code, (error: Error) => error.message);
+  expect(mode).not.toBe(0);
+  expect(ledgerDecisions(pr)).toEqual([]);
+}, 120_000);
+
+test("in mode auto and mode full a request right after the agent's round question does not count, as the agent never asks for a round there; in mode supervised it does", async () => {
+  for (const [mode, code] of [["auto", 1], ["full", 1], ["supervised", 0]] as const) {
+    const { pr, head } = await atCap(mode);
+    hear(pr, [said(`Run one more review round? ${ref}`), typed(request)]);
+    const run = await override(pr, head, request);
+    expect([mode, run.code]).toEqual([mode, code]);
+  }
+}, 120_000);

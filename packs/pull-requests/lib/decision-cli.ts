@@ -7,7 +7,7 @@ import { decisionLedger } from "./decision-store.ts";
 import { laneSecretLines } from "../../hub/lib/secret-lane-source.ts";
 import { readPullRequest, runIn } from "./pr-ci.ts";
 import { gapKind, refuseInstructionQuote, roundQuestion, runOption, stopOption, usedAnswer } from "./proof.ts";
-import { commandModes, commandT3, t3Threads, type Modes, type ReadThreads } from "./mode.ts";
+import { commandModes, commandT3, startedFromSlack, t3Threads, type Modes, type ReadThreads } from "./mode.ts";
 import {
   answerUse, sameThread, askClasses, gateOverride, keepOpenChoice, isTime, keptOpen, keptOpenSince, mergeCardChoice, mergeCardCondition, overrideChoice, covers, decisionLine, fold, isUsers, live, messageKey, namesKind, namesPr, prRef, refText, thisMachine, tierOf,
   type AnswerUse, type AskClass, type Decision, type DecisionState, type Env, type GateResult, type Ledger, type LedgerEvent, type PrRef, type Reversal, type Ssh, type UsersMark,
@@ -265,7 +265,8 @@ function checkOverride({ class: decisionClass, prs, kinds, condition }: Scope, m
 const quotes = (text: string) => [...text.matchAll(/["“]([^"”]*)["”]/g)].map((match) => normalized(match[1]!)).filter(Boolean);
 const isDatedQuote = (text: string) => /\b\d{4}-\d{2}-\d{2}\b/.test(text) && quotes(text).length > 0;
 
-export type Hearing = Scope & { mark: UsersMark; thread?: string; words?: string; message?: string; keepOwed?: boolean; fits?: (answer: HeardAnswer) => void };
+/** fits: refuses an answer this command does not take; it returns the question only for a typed message it takes (a round request). */
+export type Hearing = Scope & { mark: UsersMark; thread?: string; words?: string; message?: string; keepOwed?: boolean; fits?: (answer: HeardAnswer) => { question: string } | void };
 
 export async function hearUser(input: Hearing, context: DecisionContext, ledger: Ledger): Promise<Decision> {
   checkScope(input);
@@ -284,6 +285,7 @@ export async function hearUser(input: Hearing, context: DecisionContext, ledger:
     const heard = heardAnswer(word);
     try {
       const { question, condition } = fits(heard, input, events);
+      if (heard.source !== "question") await refuseSlackStart(context, thread);
       const where = { thread: word.thread, message: word.id, machine: thisMachine(context.env) };
       const earlier = answerUse(events, messageKey(where));
       if (earlier) { used ??= withNewer(alreadyUsed(earlier), refusals); continue; }
@@ -297,6 +299,12 @@ export async function hearUser(input: Hearing, context: DecisionContext, ledger:
     } catch (error) { refusals.push(error as Error); }
   }
   throw refused(used ?? refusals[0]!);
+}
+
+async function refuseSlackStart(context: DecisionContext, thread: string) {
+  const slack = await startedFromSlack(context.home, thread, context.threads ?? t3Threads(context.home)).catch((error: Error) => error);
+  if (slack instanceof Error) throw new Error(`Hedge cannot tell whether Slack started thread ${thread} (${slack.message}), so a typed message does not count. Ask the user with your question tool`);
+  if (slack) throw new Error(`Slack started thread ${thread} or a thread above it, so a typed message never counts there. Ask the user with your question tool`);
 }
 
 function withNewer(used: Error, newer: Error[]) {
@@ -316,7 +324,7 @@ export function answeredAt(word: ThreadWord) {
   return iso;
 }
 
-const heardAnswer = (word: ThreadWord): HeardAnswer => ({ thread: word.thread, message: word.id, words: word.text, answered: word.answered, at: word.at, source: word.source });
+const heardAnswer = (word: ThreadWord): HeardAnswer => ({ thread: word.thread, message: word.id, words: word.text, answered: word.answered, at: word.at, source: word.source, ...word.here ? { here: true } : {} });
 
 function candidates(answers: ThreadWord[], { words, message, prs, kinds = [] }: Hearing, thread: string): ThreadWord[] {
   if (message !== undefined) {
@@ -336,7 +344,8 @@ function candidates(answers: ThreadWord[], { words, message, prs, kinds = [] }: 
 }
 
 function fits(heard: HeardAnswer, input: Hearing, events: LedgerEvent[]): { question: string; condition?: string } {
-  input.fits?.(heard);
+  const typed = input.fits?.(heard);
+  if (typed) return typed;
   if (heard.source !== "question") throw new Error(`"${heard.words}" is a message the user typed. Only their answer to your question tool counts: ask them with it and name each PR in the question`);
   const head = mergeCardHead(input) ?? cardHead(input, heard);
   const merge = head ? mergeQuestion(input, heard, head, events) : undefined;
