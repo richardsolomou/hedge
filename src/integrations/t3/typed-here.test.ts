@@ -28,3 +28,18 @@ test("a message of a captured T3 thread is typed here; inherited, synthetic, att
   expect(await here([typed()], null)).toEqual([["typed", false]]);
   expect(await here([typed({ creationSource: "server" })])).toEqual([]);
 });
+
+test("a captured message typed right after the agent's finished reply carries that whole reply; an unfinished one, a queued message or a message in between does not", async () => {
+  const [first] = captured.visibleTurnItems;
+  const reply = captured.visibleTurnItems.find(({ item }) => item.type === "assistant_message")!;
+  const later = new Date(Date.parse(reply.item.completedAt!) + 1000).toISOString();
+  const next = (change: Partial<TurnItem["item"]> = {}): TurnItem => ({ ...first!, item: { ...first!.item, text: "merge", startedAt: later, updatedAt: later, ...change } });
+  const after = async (...items: TurnItem[]) => (await wordsOf(items, captured.thread)).at(-1)!.after;
+  expect(reply.item.text).toBeString();
+  expect(await after(reply, next())).toBe(reply.item.text!);
+  expect(await after(reply, next({ inputIntent: "steer" }))).toBe(reply.item.text!);
+  expect(await after(reply, next({ inputIntent: "queued_turn" }))).toBeUndefined();
+  expect(await after({ ...reply, item: { ...reply.item, completedAt: null } }, next())).toBeUndefined();
+  expect(await after(reply, next({ text: "wait" }), next())).toBeUndefined();
+  expect(await after(next())).toBeUndefined();
+});

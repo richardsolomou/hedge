@@ -1,14 +1,15 @@
-import { appendHeard, answeredAt, heardInThread, ledgerOf, type DecisionContext } from "./decision-cli.ts";
+import { appendHeard, answeredAt, heardInThread, ledgerOf, refuseSlackStart, type DecisionContext } from "./decision-cli.ts";
 import { runIn } from "./pr-ci.ts";
 import { isScope, sameThread, thisMachine, type ModeGrant, type RepoGrant } from "./decision-ledger.ts";
 import { askedFor, chainOf, covers, grantedBy, grantFor, grantOf, isMode, isRepoGrant, modeChoices, modeLabel, modeLine, modeQuestion, modes, newerGrant, NoMode, readModeLedger, newestRepoGrants, rememberingThreads, repoAskedFor, repoFullDisclosure, repoModeQuestion, repoQuestionStart, disclosesFull, slackStartOf, stricter, commandT3, t3Threads, threadMode, threadModeOf, type Mode, type ReadThreads } from "./mode.ts";
+import { takenBack, typedMode } from "./typed-command.ts";
 
 export type ModeContext = DecisionContext & { threads?: ReadThreads; repository?: () => string | undefined };
 
 const usage = `hedge mode: the autonomy mode of a thread.
 
   hedge mode show [--thread <id>] [--repo <owner/name>]
-  hedge mode set <${modes.join("|")}> --thread <id> --words '<date> "<the option the user chose>"' [--message <id>] [--for <thread> | --repo <scope>]
+  hedge mode set <${modes.join("|")}> --thread <id> --words '<date> "<the option the user chose, or their typed switch>"' [--message <id>] [--for <thread> | --repo <scope>]
 
 A thread runs in one of three modes. supervised: the user decides scope, plan, details, review level, and proof gaps.
 auto: the user decides unsettled scope and architecture up front, the agent decides implementation details, review
@@ -23,14 +24,18 @@ grant of its own needs its lineage from T3. While GitHub cannot be reached, show
 decision ledger, up to a day old, and says how old it is on a last line that starts with "ledger:". While that lineage
 cannot be read, or the decision ledger cannot be read, the thread has no mode: show stops and names the source.
 
-set records the user's answer. Only the user switches a mode, and only on your question tool: ask
+set records the user's own switch. When the user typed one in the thread, run set at once with --thread <that thread> and
+their whole message, such as --words '<date> "mode full"', and ask no card. It counts when it is the whole message:
+"mode full", "full mode", "$mode-full" or "/mode-full", the same for auto and supervised, with an optional "please",
+"switch to" and one ending full stop. They must have typed it in that thread on this machine, with nothing attached,
+and typed nothing after it but another command. It covers that thread and the lanes it starts. With --for or --repo,
+in a thread that Slack started, and for any other words, only their answer on your question tool counts: ask
 "Which mode should thread <id> run in?" with the options "mode supervised", "mode auto", and "mode full", where <id>
 is the thread the mode is for. Describe "mode full" as "Merges every pull request on its own, also in repositories that
 want your approval for each one, unless Slack started the work or your instructions say otherwise", so that the answer is an informed
 approval. Then quote their whole choice with the date they gave it, such as --words '<date> "mode full (Recommended)"',
 and add --message with its id from hedge thread read <thread> --words when the same choice was given twice that day.
 Go by the mode that set prints on its first line, not by their choice: a newer grant can decide over it.
-Words they type, such as "mode full", start the mode's skill, which asks this question; they switch nothing alone.
 --for applies the answer to a thread that thread --thread started, such as a lane, and the question must name that
 thread. A thread that another thread started inherits its mode until a grant of its own. A thread that starts on its
 own, such as a side fix, takes the repository grant. An older answer never replaces a newer grant.
@@ -105,10 +110,20 @@ async function approvalLine(home: string, thread: string | undefined, threads: R
 async function heardAnswer(mode: Mode, words: string, thread: string, question: string, answers: (answered: string) => boolean, parsed: Parsed, context: ModeContext, start = question) {
   const ask = `ask them with your question tool: "${question}", with the options ${modeChoices.map((choice) => `"${choice}"`).join(", ")}, in thread ${thread}`;
   const heard = await heardInThread(thread, words, parsed.options.get("--message"), context);
-  if (heard.source !== "question") throw new Error(`"${heard.text}" is a typed message. A mode switches only on the user's answer to your question tool; ${ask}`);
+  if (heard.source !== "question") {
+    if (parsed.options.has("--for") || parsed.options.has("--repo")) throw new Error(`"${heard.text}" is a typed message, which switches only the thread it was typed in, never with --for or --repo; ${ask}`);
+    const typed = typedMode(heard.text);
+    if (!typed) throw new Error(`"${heard.text}" is a typed message. One switches a mode only when the whole message is the switch, such as "mode ${mode}"; ${ask}`);
+    if (typed !== mode) throw new Error(`The user typed "${heard.text}", not "mode ${mode}"`);
+    if (!heard.here) throw new Error(`"${heard.text}" is a typed message that counts only when the user typed it in this thread on this machine, with nothing attached, not one relayed, delegated, scheduled, inherited or moved here; ${ask}`);
+    const later = takenBack(heard.later, mode);
+    if (later !== undefined) throw new Error(`The user typed "${later}" after "${heard.text}", so the older message switches nothing now. When hedge mode show already prints this mode, go on; otherwise ${ask}`);
+    await refuseSlackStart(context, thread);
+    return { heard, ask, said: `${heard.at.slice(0, 10)} "${heard.text}"` };
+  }
   if (!answers(heard.answered)) throw new Error(`The user chose "${heard.text}" on a question that does not start with "${start}"; ${ask}`);
   if (grantedBy(heard.text) !== mode || grantedBy(words) !== mode) throw new Error(`The user chose "${heard.text}", not "mode ${mode}"`);
-  return { heard, ask };
+  return { heard, ask, said: words };
 }
 
 async function set(parsed: Parsed, context: ModeContext) {
@@ -116,10 +131,10 @@ async function set(parsed: Parsed, context: ModeContext) {
   if (!isMode(mode) || rest.length) throw new Error(`Name one mode: ${modes.join(", ")}. Run hedge mode --help`);
   const words = parsed.options.get("--words");
   const thread = parsed.options.get("--thread");
-  if (!words || !thread) throw new Error("Pass --thread and --words: only the user's answer switches a mode. Run hedge mode --help");
+  if (!words || !thread) throw new Error("Pass --thread and --words: only the user's answer switches a mode, or their typed switch such as 'mode full'. Run hedge mode --help");
   if (parsed.options.has("--repo")) return setRepo(mode, parsed.options.get("--repo")!, words, thread, parsed, context);
   const target = parsed.options.get("--for") ?? thread;
-  const { heard, ask } = await heardAnswer(mode, words, thread, modeQuestion(target), (answered) => { const asked = askedFor(answered); return asked !== undefined && sameThread(asked, target); }, parsed, context);
+  const { heard, ask, said } = await heardAnswer(mode, words, thread, modeQuestion(target), (answered) => { const asked = askedFor(answered); return asked !== undefined && sameThread(asked, target); }, parsed, context);
   let lost = false;
   const threads = rememberingThreads(threadsOf(context));
   const chain = await chainOf(target, threads).catch((error) => { if (!(error instanceof NoMode) || !sameThread(target, thread)) throw error; lost = true; return [target]; });
@@ -127,7 +142,7 @@ async function set(parsed: Parsed, context: ModeContext) {
     throw new Error(`Thread ${target} was not started by thread ${thread}, so the user's answer there does not reach it. Ask in thread ${target}`);
   }
   const ledger = ledgerOf(context);
-  const grant: ModeGrant = { type: "mode", mode, for: target, words, thread: heard.thread, message: heard.id, machine: thisMachine(context.env), at: answeredAt(heard) };
+  const grant: ModeGrant = { type: "mode", mode, for: target, words: said, thread: heard.thread, message: heard.id, machine: thisMachine(context.env), at: answeredAt(heard) };
   const events = await ledger.read();
   const same = events.find((event): event is ModeGrant => event.type === "mode" && "for" in event && event.message === grant.message && sameThread(event.thread, grant.thread) && sameThread(event.for, target));
   const newer = same ? undefined : newerGrant(events, grant, chain, lost);

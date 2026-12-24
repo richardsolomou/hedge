@@ -8,7 +8,7 @@ import { NoMode, t3Threads, type Mode, type ReadThreads, type T3Clock } from "..
 import { normalized, t3ThreadWords } from "../../pull-requests/lib/proof-answers.ts";
 import { answeredCap } from "../../base/lib/t3/index.ts";
 import { isRoundCardFor, namedPrs, onePr } from "../../pull-requests/lib/pr-card.ts";
-import { agentGap, cardLayers, mergeCardOf, directNeed, mergePrompt, exactQuestion, gateCommand, githubApi, githubGateIO, isExempt, heldGaps, heldName, inRepository, keptOpen, latestPassed, layersOf, overrideIn, sharedResults, tooLongLayer, type GateIO, type HeldLayer, type Layer, type Pull } from "../../pull-requests/lib/merge-card-question.ts";
+import { agentGap, cardLayers, mergeCardOf, directNeed, mergePrompt, typedMergeStep, exactQuestion, gateCommand, githubApi, githubGateIO, isExempt, heldGaps, heldName, inRepository, keptOpen, latestPassed, layersOf, overrideIn, sharedResults, tooLongLayer, type GateIO, type HeldLayer, type Layer, type Pull } from "../../pull-requests/lib/merge-card-question.ts";
 import { endpointOf, fieldName, ghGroups, inOrder, parseGh, values, type Gh } from "./gh.ts";
 import { aliasesIn, githubSlug, operandsOf, stackArgs } from "./git.ts";
 import { commandsIn, shellRefusal, shellTools, type Command, type Scope } from "../../base/lib/shell-words.ts";
@@ -482,10 +482,10 @@ async function directRisk(target: MergeTarget, pull: Pull, io: GateIO, events: L
   const need = await directNeed(layer, pull, io, events, decisions);
   if (!need.card) return undefined;
   if (need.why === "unread-hold") return `Hedge blocked this merge: ${person}'s "${keepOpenChoice}" for ${ref} (${need.hold}) has a time the hook cannot read, so no merge card counts as newer. Fix its time in the decision ledger, then ask again. ${card}`;
-  if (need.why === "kept") return `Hedge blocked this merge: ${person} chose "${keepOpenChoice}" for ${ref} (${need.hold}). Only their newer "${mergeCardChoice}" on a merge card at its head, asked in this thread, lifts that. ${card}`;
+  if (need.why === "kept") return `Hedge blocked this merge: ${person} chose "${keepOpenChoice}" for ${ref} (${need.hold}). Only their newer "${mergeCardChoice}" on a merge card at its head, asked in this thread, or a newer merge command they typed here lifts that. ${typedMergeStep(person, layer)} ${card}`;
   if (need.why === "slack") return `Hedge blocked this merge: Slack started this thread or an ancestor. Even in mode full, a Slack message cannot approve a merge or enqueue. ${card}`;
   if (need.why === "dream") return `Hedge blocked this merge: ${ref} is a dream PR, with a dream/ or deep/ branch or a dream or deep-dream label. It merges only on ${person}'s "${mergeCardChoice}" at its head in this thread, or in a thread ${person} granted mode full itself, not by inheritance or a default. ${card}`;
-  return `Hedge blocked this merge: ${ref} needs ${person}'s word. This thread runs in mode ${need.mode}${need.grants.granted ? "" : ` (${need.grants.repository.from})`}. An agent merges on its own only in a thread granted mode full, or in mode auto or full in a repository with its own grant at mode full, not the grant for *, when the GitHub login of this machine opened the PR and it is no dream PR. ${card}`;
+  return `Hedge blocked this merge: ${ref} needs ${person}'s word. This thread runs in mode ${need.mode}${need.grants.granted ? "" : ` (${need.grants.repository.from})`}. An agent merges on its own only in a thread granted mode full, or in mode auto or full in a repository with its own grant at mode full, not the grant for *, when the GitHub login of this machine opened the PR and it is no dream PR. ${typedMergeStep(person, layer)} ${card}`;
 }
 
 const heldLayer = (decisions: DecisionState[], layer: Layer, gaps: string[]) => gaps.length ? [`${layer.repository}#${layer.pr} at ${layer.head.slice(0, 12)} (🤖 ${gaps.map((id) => heldName(decisions, id)).join(", ")})`] : [];

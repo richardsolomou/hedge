@@ -4,7 +4,7 @@ The workflow that the mode skills and the delivery path in `ship-it` follow.
 
 ## Mode selection
 
-Only the user switches modes. For an explicit switch, ask "Which mode should thread <id> run in?" with the question tool and record the choice as `hedge mode --help` says. Skip the switch when the requested mode already comes from a grant of this thread or its parent. Follow the mode that `hedge mode set` prints. On refusal, follow the printed instructions. If it says `Not recorded`, ask again once the hub answers. Never reuse that answer. If no next step is given, stop and report the unconfirmed mode.
+Only the user switches modes. When the user typed the switch as a whole message, such as `mode full` or `$mode-full`, record it at once with `hedge mode set <mode> --thread <id> --words '<date> "<their message>"'` and ask no card. When that refuses, or for a switch in other words, for another thread or for a repository, ask "Which mode should thread <id> run in?" with the question tool and record the choice as `hedge mode --help` says. Skip the switch when the requested mode already comes from a grant of this thread or its parent. Follow the mode that `hedge mode set` prints. On refusal, follow the printed instructions. If it says `Not recorded`, ask again once the hub answers. Never reuse that answer. If no next step is given, stop and report the unconfirmed mode.
 
 In each destination thread, run `hedge mode show --repo <owner/name>` for its target repository. Use the mode and tracking issue label it prints. Children inherit a thread grant. Independent threads and side fixes take the most specific repository grant, otherwise Supervised.
 
@@ -67,6 +67,8 @@ For a queue, ask for each open layer, starting with the lowest one.
 Submit the queue command on its own. A delegation from another machine
 also needs a card when Hedge cannot check the remote parent.
 Keep Slack work in this thread or a child with a T3 parent link.
+
+When the user typed a merge command as a whole message, such as `merge`, `ship it` or `merge #12`, record it at once with `hedge decision record --mark 👤 --class merge --pr <owner/repo#n> --words '<date> "<their message>"'` and ask no merge card. Merge once the gate passes, also after later pushes. When the record or the merge hook refuses it, do what the refusal says. When the user takes it back, end it with `hedge decision void`.
 
 Merge as the `rollout` skill says. When `pull-requests.mergeCommand` is set, use it in repos that name no other method.
 

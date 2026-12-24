@@ -16,7 +16,8 @@ export type Decision = {
   rejected?: string; reason?: string;
   scope: { prs: string[]; kinds?: string[]; condition?: string };
   effect?: Effect;
-  where: { thread: string; message?: string; machine: string; link?: string };
+  /** typed: the user typed the words themselves; an answer to a question card never has it. */
+  where: { thread: string; message?: string; machine: string; link?: string; typed?: true };
 };
 export type Reversal = { type: "reverse"; id: string; words: string; thread?: string; message?: string; comment?: string; machine: string; at: string };
 type GrantRow = { type: "mode"; mode: "supervised" | "auto" | "full"; words: string; thread: string; message: string; machine: string; at: string };

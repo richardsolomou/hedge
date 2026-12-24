@@ -6,6 +6,26 @@ Under each `### ` heading of a release, a line gives the date, the pull request,
 
 ## [Unreleased]
 
+### A typed `mode full` or `merge` counts without a card
+
+- `hedge mode set` now takes the user's own message when it is only the
+  switch: "mode full", "full mode", `$mode-full` or `/mode-full`, the same for
+  auto and supervised, with an optional "please" or "switch to". It covers
+  that thread and the lanes it starts. `--for`, `--repo` and a thread that
+  Slack started still need the card.
+- `hedge decision record --class merge` now takes the user's own message when
+  it is only a merge command: "merge", "merge it", "ship it", or "merge" or
+  "ship" with one or more PRs. Without a PR it counts only right after an
+  agent message that names exactly that PR. The merge hook then lets that
+  thread merge the PR, also at a later head, once the gate passes there.
+- The merge card stays for a proof gap the agent accepted, a newer "Keep it
+  open", a dream PR, a thread that Slack started, and a PR that this
+  machine's GitHub login did not open, unless the message names it. A command
+  ends when the PR closes, and counts for nothing once the user typed
+  something else after it before it was recorded.
+- The guides, the mode skills, the merge hook and the gate now tell agents to
+  record a typed command and ask no card.
+
 ### A typed request runs one more review round
 
 - `hedge proof review --override` now also takes the user's own message when it

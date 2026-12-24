@@ -34,7 +34,7 @@ export type TurnItem = {
     id?: string; type: string; createdBy?: string; creationSource?: string; messageId?: string; text?: string;
     startedAt: string; completedAt?: string | null; updatedAt?: string | null; requestId?: string;
     questions?: Question[]; questionAnswer?: QuestionAnswer; allowCustomAnswer?: boolean;
-    attachments?: unknown; context?: unknown; scheduledTaskId?: unknown;
+    attachments?: unknown; context?: unknown; scheduledTaskId?: unknown; inputIntent?: string; toolName?: string;
   };
   visibility?: string;
 };
@@ -44,9 +44,10 @@ type HistoryPage = { items: TurnItem[]; nextCursor: string | null; hasMoreHistor
 
 /**
  * Only when the caller passes asks: here, the user typed it in this thread on this machine with nothing attached (typedHere);
- * asked, a whole message of the agent's since the user's previous message typed here matched asks.
+ * asked, a whole message of the agent's since the user's previous message typed here matched asks;
+ * after, the whole message of the agent's that the user had on screen when they typed it (onScreen).
  */
-export type ThreadWord = { thread: string; id: string; text: string; answered: string; at: string; source: "question" | "typed"; here?: true; asked?: true };
+export type ThreadWord = { thread: string; id: string; text: string; answered: string; at: string; source: "question" | "typed"; here?: true; asked?: true; after?: string };
 
 export function readSnapshots(client: T3Client): Promise<[ShellSnapshot, ShellSnapshot]> {
   return Promise.all([client.getShell<ShellSnapshot>(), client.call<ShellSnapshot>("orchestration.getArchivedShellSnapshot", {})]);
@@ -132,6 +133,12 @@ const typedHere = ({ item, visibility }: TurnItem, thread: ThreadHead) => Boolea
   && visibility === "local" && Array.isArray(item.attachments) && item.attachments.length === 0 && item.context == null && item.scheduledTaskId == null
   && typeof item.messageId === "string" && !item.messageId.startsWith("async-answer:");
 
+// The agent's last message counts as on screen only when it was complete before the user typed. T3 gives a queued message the time it ran.
+const onScreen = (last: TurnItem["item"] | undefined, typed: TurnItem["item"]) => last && ["turn_start", "steer"].includes(typed.inputIntent ?? "")
+  && Date.parse(last.completedAt ?? "") <= Date.parse(typed.startedAt) ? last.text : undefined;
+// Another message, card or send_to_user text after the agent's message is what the user may answer instead.
+const covers = ({ type, toolName }: TurnItem["item"]) => type === "user_message" || type === "user_input_request" || (type === "dynamic_tool" && /send_to_user$/.test(toolName ?? ""));
+
 function resolveAnswerText(questions: Question[] | undefined, questionId: string, answer: string | string[]): string {
   const options = questions?.find((question) => question.id === questionId)?.options;
   const labelOf = (value: string) => options?.find((option) => option.value === value)?.label ?? value;
@@ -148,14 +155,17 @@ export async function readThreadWords(client: T3HttpClient, value: string, state
   const words: ThreadWord[] = [];
   let lastAssistant = "";
   let asked = false;
+  let last: TurnItem["item"] | undefined;
   for (const turn of items) {
     const { item } = turn;
-    if (item.type === "assistant_message" && item.text) { lastAssistant = item.text; asked ||= asks?.(item.text) === true; }
+    if (item.type === "assistant_message" && item.text) { lastAssistant = item.text; last = item; asked ||= asks?.(item.text) === true; }
     if (typedByUser(item) && item.text) {
       const here = asks !== undefined && typedHere(turn, thread);
-      words.push({ thread: threadId, id: item.messageId ?? item.id ?? "", text: item.text, answered: lastAssistant.slice(0, answeredCap), at: item.updatedAt ?? item.startedAt, source: "typed", ...here ? { here: true as const, ...asked ? { asked: true as const } : {} } : {} });
+      const after = here ? onScreen(last, item) : undefined;
+      words.push({ thread: threadId, id: item.messageId ?? item.id ?? "", text: item.text, answered: lastAssistant.slice(0, answeredCap), at: item.updatedAt ?? item.startedAt, source: "typed", ...here ? { here: true as const, ...asked ? { asked: true as const } : {}, ...after === undefined ? {} : { after } } : {} });
       if (here) asked = false;
     }
+    if (covers(item)) last = undefined;
     const answer = answerOf(item);
     Object.entries(answer?.answers ?? {}).forEach(([question, text], index) => words.push({
       thread: threadId, id: `${item.id}:${index}`, text: resolveAnswerText(item.questions, question, text), answered: (answer!.questionTextById[question] ?? question).slice(0, answeredCap), at: item.updatedAt ?? item.startedAt, source: "question",
