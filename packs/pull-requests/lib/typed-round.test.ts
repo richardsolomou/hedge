@@ -223,6 +223,14 @@ test("the round question check applies when the thread --thread names runs auto 
   expect(started(other.pr)).toBe(false);
 }, 120_000);
 
+test("a typed reply that is not the request does not count, even right after the agent asked the round question in prose", async () => {
+  const { pr, head } = await atCap();
+  hear(pr, [said(question), typed("yes, go ahead")]);
+  const run = await override(pr, head, "yes, go ahead");
+  expect([run.code, started(pr)]).toEqual([1, false]);
+  expect(run.output).toContain(`"yes, go ahead" is a message the user typed. Only their answer to your question tool counts`);
+}, 60_000);
+
 test("the same words never count for a merge, a gap, a level or a mode", async () => {
   const { pr } = await atCap();
   hear(pr, [typed(request)]);
