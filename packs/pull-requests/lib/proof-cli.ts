@@ -339,15 +339,16 @@ line counts too. The cause starts with "quota exhausted", and hedge proof review
 HEDGE_PROOF_QUOTA_GRACE_MS changes the 5 minutes; 0 stops the run at once. Any other failed exit keeps the last lines
 of its stderr and runs once more after 30 seconds, so a restarted proxy can load its credentials;
 HEDGE_PROOF_RETRY_DELAY_MS changes the wait.
-With the setting pull-requests.quotaFallback on, a Codex reviewer or judge runs once more at once on the model table's
-Claude review row, without the retry, when it stops on spent quota or its final error line is a quota line. It stops
-at once after "exceeded retry limit", and at most 15 seconds after its first quota line, such as "Reconnecting... 1/5
-(unexpected status 429 Too Many Requests)", "usage_limit_reached" or "model_cooldown"; reaching its time limit in
-those 15 seconds counts as quota too. After a lone "Reconnecting... 1/5" and 2 minutes with no output it stops as
-"stalled while reconnecting" and switches too; HEDGE_PROOF_RECONNECT_STALL_MS changes the 2 minutes. The evidence
-names that model with "after Codex quota on <Codex model>" or "after Codex stalled while reconnecting on <Codex
-model>". HEDGE_PROOF_REVIEWER or HEDGE_PROOF_JUDGE, or an unpinned _MODEL override, keeps the call where it is. A
-Claude failure fails the call, and a panel lens that fails so ends without another attempt.
+With the setting pull-requests.quotaFallback on, a Codex reviewer or judge runs once more at once on Claude, without
+the retry, when it stops on spent quota or its last error is a spent-quota message, such as "You've hit your usage
+limit", "Quota exceeded" or "exceeded retry limit, last status: 429". It runs on the Claude row that same-family reads
+use: a Claude fresh-eyes row if the table has one, else the Claude review row. The call stops at most 15 seconds
+after "exceeded retry limit" or a second quota line. One quota line, such as "Reconnecting... 1/5 (unexpected status
+429 Too Many Requests)", stops it after the 5 minutes, because Codex may have recovered and think in silence. A lone
+"Reconnecting... 1/5" is no quota line and runs until the time limit. The evidence names the model with "after Codex
+quota on <Codex model>". HEDGE_PROOF_REVIEWER or HEDGE_PROOF_JUDGE, or an unpinned _MODEL override, keeps the call
+where it is. A Claude failure fails the call, and a panel lens ends there. A stored judge verdict from Claude stays
+for the same input after Codex is back.
 
 A new --scope fixes or --scope final read ignores --lens and --knowledge and verifies the fixes. Only a user's
 --override with --lens requests another panel on that delta. Retrying a reserved panel keeps its lenses.

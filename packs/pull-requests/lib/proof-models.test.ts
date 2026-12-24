@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ModelRow } from "../../base/lib/models.ts";
-import { askModel, askModelOrClaude, isQuotaExhausted, quotaFallbackMark, sameFamilyRow, switchLimits, type Role } from "./proof-models.ts";
+import { askModel, askModelOrClaude, isQuotaExhausted, sameFamilyRow, type Role } from "./proof-models.ts";
 import { independenceOf } from "./proof-review.ts";
 
 const row: ModelRow = { role: "review", work: "Review", provider: "claude", model: "review-model", effort: "high" };
@@ -111,7 +111,19 @@ test("sameFamilyRow prefers an optional fresh-eyes row matching the author's fam
 
 const codexRow: ModelRow = { role: "review", work: "Review Claude's code", provider: "codex", model: "codex-model", effort: "high" };
 const claudeRow: ModelRow = { role: "review-codex", work: "Review Codex's code", provider: "claude", model: "claude-model", effort: "high" };
-const usageLimit = "You've hit your usage limit. Upgrade to Pro or try again later.";
+const switched = "claude-model (after Codex quota on codex-model)";
+// Codex's own spent-quota messages, copied from the strings of the rust-v0.180.0 binary, curly apostrophe included.
+const spentQuota = [
+  "You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits",
+  "You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits",
+  "You hit your spend cap set by the owner of your workspace. Ask an owner to increase your spend cap to continue.",
+  "Your workspace is out of credits. Ask your workspace owner to refill in order to continue.",
+  "Quota exceeded. Check your plan and billing details.",
+  "Usage limit reached. You've reached your usage limit.",
+  "usage_limit_reached",
+  "exceeded retry limit, last status: 429 Too Many Requests",
+];
+const usageLimit = spentQuota[0]!;
 
 async function withFakeClis(check: (root: string, env: Record<string, string | undefined>, calls: () => string) => Promise<void>) {
   const root = mkdtempSync(join(tmpdir(), "hedge-quota-fallback-"));
@@ -138,31 +150,43 @@ echo "claude answer"
   }
 }
 
-test.each<[Role, string]>([["reviewer", usageLimit], ["judge", usageLimit], ["reviewer", "exceeded retry limit, last status: 429 Too Many Requests"], ["judge", "stream error: 429 Too Many Requests"], ["reviewer", "usage_limit_reached"], ["judge", "error: usage_limit_reached"]])(
-  "with pull-requests.quotaFallback on, a Codex %s that fails on spent quota (%s) runs once on Claude at once, and the answer names Claude and the Codex model",
+function codexPrinting(root: string, stdout: string[], stderr: string[], then = "exit 1") {
+  const lines = (list: string[], to = "") => list.map((line) => `printf '%s\\n' '${line}'${to}`).join("\n");
+  writeFileSync(join(root, "codex"), `#!/bin/sh
+echo codex >> "${root}/calls"
+cat >/dev/null
+${lines(stdout)}
+${lines(stderr, " >&2")}
+${then}
+`, { mode: 0o755 });
+}
+
+test.each(spentQuota.flatMap((error) => (["reviewer", "judge"] as Role[]).map((role) => [role, error] as const)))(
+  "with pull-requests.quotaFallback on, a Codex %s whose last error is Codex's spent-quota message (%s) runs once on Claude at once, and the answer names Claude and the Codex model",
   async (role, error) => withFakeClis(async (root, env, calls) => {
-    expect(await askModelOrClaude(role, codexRow, { prompt: "Review it", cwd: root }, { ...env, FAKE_CODEX_ERROR: error }, 10_000)).toEqual({
-      ok: true, text: "claude answer", model: `claude-model (${quotaFallbackMark} codex-model)`,
-    });
+    expect(await askModelOrClaude(role, codexRow, { prompt: "Review it", cwd: root }, { ...env, FAKE_CODEX_ERROR: error }, 10_000)).toEqual({ ok: true, text: "claude answer", model: switched });
     expect(calls()).toBe("codex\nclaude\n");
   }),
 );
 
-test("a Codex reviewer stalled on quota switches to Claude too", async () => withFakeClis(async (root, env, calls) => {
-  writeFileSync(join(root, "codex"), `#!/bin/sh
-echo codex >> "${root}/calls"
-cat >/dev/null
-printf '%s\\n' '{"type":"error","message":"Reconnecting... 1/5 (exceeded retry limit, last status: 429 Too Many Requests)"}'
-exec tail -f /dev/null
-`, { mode: 0o755 });
-  expect(await askModelOrClaude("reviewer", codexRow, { prompt: "Review it", cwd: root }, env, 5_000)).toMatchObject({ ok: true, model: `claude-model (${quotaFallbackMark} codex-model)` });
+test.each<[string, string[]]>([
+  ["an error event", ['{"type":"thread.started","thread_id":"thread-1"}', `{"type":"error","message":"${usageLimit}"}`]],
+  ["a turn.failed event", [`{"type":"error","message":"Reconnecting... 1/5"}`, `{"type":"turn.failed","error":{"message":"${usageLimit}"}}`]],
+])("Codex's spent-quota %s on stdout switches although stderr ends with an unrelated log line", async (_, stdout) => withFakeClis(async (root, env, calls) => {
+  codexPrinting(root, stdout, ["2026-12-24T18:00:00Z ERROR codex_mcp_client: MCP server failed to start"]);
+  expect(await askModelOrClaude("judge", codexRow, { prompt: "Judge it", cwd: root }, env, 10_000)).toMatchObject({ ok: true, model: switched });
+  expect(calls()).toBe("codex\nclaude\n");
+}));
+
+test("a Codex reviewer stalled on spent retries switches to Claude too", async () => withFakeClis(async (root, env, calls) => {
+  codexPrinting(root, ['{"type":"error","message":"Reconnecting... 1/5 (exceeded retry limit, last status: 429 Too Many Requests)"}'], [], "exec tail -f /dev/null");
+  expect(await askModelOrClaude("reviewer", codexRow, { prompt: "Review it", cwd: root }, env, 5_000)).toMatchObject({ ok: true, model: switched });
   expect(calls()).toBe("codex\nclaude\n");
 }));
 
 test.each<[string, Record<string, string | undefined>]>([
   ["off", { HEDGE_SETTINGS: JSON.stringify({ "pull-requests.quotaFallback": "off" }) }],
   ["not declared", { HEDGE_SETTINGS: JSON.stringify({}) }],
-  ["unreadable outside hedge", { HEDGE_SETTINGS: undefined }],
 ])("with pull-requests.quotaFallback %s, a Codex quota failure fails exactly as askModel does, with its retry and without Claude", async (_, setting) => withFakeClis(async (root, env, calls) => {
   const plain = await askModel("reviewer", codexRow, { prompt: "Review it", cwd: root }, { ...env, ...setting }, 10_000);
   expect(plain).toEqual({ ok: false, model: "codex-model", cause: `exit 1: ${usageLimit} (after a retry)` });
@@ -170,7 +194,7 @@ test.each<[string, Record<string, string | undefined>]>([
   expect(calls()).toBe("codex\n".repeat(4));
 }));
 
-test.each(["Segmentation fault at proof.ts line 429", "stream disconnected before completion", "Not logged in"])(
+test.each(["Segmentation fault at proof.ts line 429", "stream disconnected before completion", "Not logged in", "exceeded retry limit, last status: 500 Internal Server Error"])(
   "a Codex failure that is no quota error (%s) keeps today's retry and never reaches Claude",
   async (error) => withFakeClis(async (root, env, calls) => {
     expect(await askModelOrClaude("judge", codexRow, { prompt: "Judge it", cwd: root }, { ...env, FAKE_CODEX_ERROR: error }, 10_000)).toEqual({ ok: false, model: "codex-model", cause: `exit 1: ${error} (after a retry)` });
@@ -178,11 +202,23 @@ test.each(["Segmentation fault at proof.ts line 429", "stream disconnected befor
   }),
 );
 
-test.each<[string, Role, Record<string, string>, boolean]>([
-  ["a reviewer command", "reviewer", { HEDGE_PROOF_REVIEWER: `cat >/dev/null; echo "${usageLimit}" >&2; exit 1` }, false],
-  ["a judge command", "judge", { HEDGE_PROOF_JUDGE: `cat >/dev/null; echo "${usageLimit}" >&2; exit 1` }, false],
-  ["an unpinned reviewer model", "reviewer", { HEDGE_PROOF_REVIEWER_MODEL: "override-model" }, false],
-  ["an unpinned judge model", "judge", { HEDGE_PROOF_JUDGE_MODEL: "override-model" }, false],
+test.each<[string, string[], string[]]>([
+  ["a usage-limit warning, then an invalid option", [], ["warning: you are close to your usage limit", "error: unexpected argument --frobnicate found"]],
+  ["a warning event, then a dropped stream", ['{"type":"warning","message":"You have used 90% of your usage limit"}', '{"type":"error","message":"stream disconnected before completion: error decoding response body"}'], []],
+  ["a tool log line that says too many requests, then Not logged in", [], ["tool curl: 429 Too Many Requests from example.test", "Not logged in"]],
+])("only the last error counts: %s keeps the retry and never reaches Claude", async (_, stdout, stderr) => withFakeClis(async (root, env, calls) => {
+  codexPrinting(root, stdout, stderr);
+  const answer = await askModelOrClaude("reviewer", codexRow, { prompt: "Review it", cwd: root }, env, 10_000);
+  expect(answer).toMatchObject({ ok: false, model: "codex-model", cause: expect.stringMatching(/\(after a retry\)$/) });
+  expect(answer).not.toHaveProperty("quotaStop");
+  expect(calls()).toBe("codex\ncodex\n");
+}));
+
+test.each<[string, Role, Record<string, string>]>([
+  ["a reviewer command", "reviewer", { HEDGE_PROOF_REVIEWER: `cat >/dev/null; echo "${usageLimit}" >&2; exit 1` }],
+  ["a judge command", "judge", { HEDGE_PROOF_JUDGE: `cat >/dev/null; echo "${usageLimit}" >&2; exit 1` }],
+  ["an unpinned reviewer model", "reviewer", { HEDGE_PROOF_REVIEWER_MODEL: "override-model" }],
+  ["an unpinned judge model", "judge", { HEDGE_PROOF_JUDGE_MODEL: "override-model" }],
 ])("an explicit override, %s, keeps the call off Claude", async (_, role, override) => withFakeClis(async (root, env, calls) => {
   const answer = await askModelOrClaude(role, codexRow, { prompt: "Review it", cwd: root }, { ...env, ...override }, 10_000);
   expect(answer).toMatchObject({ ok: false, cause: expect.stringContaining(usageLimit) });
@@ -190,18 +226,23 @@ test.each<[string, Role, Record<string, string>, boolean]>([
 }));
 
 test("a pinned row ignores the _MODEL override, so its quota failure still switches", async () => withFakeClis(async (root, env, calls) => {
-  expect(await askModelOrClaude("reviewer", codexRow, { prompt: "Review it", cwd: root }, { ...env, HEDGE_PROOF_REVIEWER_MODEL: "override-model" }, 10_000, true)).toMatchObject({ ok: true, model: `claude-model (${quotaFallbackMark} codex-model)` });
+  expect(await askModelOrClaude("reviewer", codexRow, { prompt: "Review it", cwd: root }, { ...env, HEDGE_PROOF_REVIEWER_MODEL: "override-model" }, 10_000, true)).toMatchObject({ ok: true, model: switched });
   expect(calls()).toBe("codex\nclaude\n");
 }));
 
 test("Claude failing after the switch fails the call plainly, not as spent quota, and names both models", async () => withFakeClis(async (root, env, calls) => {
   const answer = await askModelOrClaude("judge", codexRow, { prompt: "Judge it", cwd: root }, { ...env, FAKE_CLAUDE_ERROR: "rate_limit_error: slow down" }, 10_000);
-  expect(answer).toEqual({ ok: false, model: `claude-model (${quotaFallbackMark} codex-model)`, cause: "Claude failed after the Codex quota stop: exit 1: rate_limit_error: slow down (after a retry)" });
+  expect(answer).toEqual({ ok: false, model: switched, cause: "Claude failed after the Codex quota stop: exit 1: rate_limit_error: slow down (after a retry)" });
   expect(isQuotaExhausted(answer.ok ? undefined : answer.cause)).toBe(false);
   expect(calls()).toBe("codex\nclaude\nclaude\n");
 }));
 
-test("with no Claude review row, the quota failure stays and says so", async () => withFakeClis(async (root, env, calls) => {
+test("the switch runs on the Claude row that same-family reads use: a Claude fresh-eyes row wherever the table lists it", async () => withFakeClis(async (root, env) => {
+  const fresh: ModelRow = { role: "fresh-eyes", work: "Fresh eyes", provider: "claude", model: "claude-fresh", effort: "high" };
+  expect(await askModelOrClaude("judge", codexRow, { prompt: "Judge it", cwd: root }, { ...env, HEDGE_MODELS: JSON.stringify([codexRow, claudeRow, fresh]) }, 10_000)).toMatchObject({ ok: true, model: "claude-fresh (after Codex quota on codex-model)" });
+}));
+
+test("with no Claude row, the quota failure stays and says so", async () => withFakeClis(async (root, env, calls) => {
   expect(await askModelOrClaude("reviewer", codexRow, { prompt: "Review it", cwd: root }, { ...env, HEDGE_MODELS: JSON.stringify([codexRow, { ...claudeRow, role: "lookup" }]) }, 10_000)).toEqual({
     ok: false, model: "codex-model", cause: `exit 1: ${usageLimit}; the model table has no Claude review row to switch to`,
   });
@@ -214,72 +255,14 @@ test("a Claude row that hits its own quota never switches: only Codex rows do", 
   expect(calls()).toBe("claude\nclaude\n");
 }));
 
-function codexPrinting(root: string, stdout: string[], stderr: string[], then = "exit 1") {
-  const lines = (list: string[], to = "") => list.map((line) => `printf '%s\\n' '${line}'${to}`).join("\n");
-  writeFileSync(join(root, "codex"), `#!/bin/sh
-echo codex >> "${root}/calls"
-cat >/dev/null
-${lines(stdout)}
-${lines(stderr, " >&2")}
-${then}
-`, { mode: 0o755 });
-}
-
-test.each<[string, string[], string[]]>([
-  ["a usage-limit warning, then an invalid option", [], ["warning: you are close to your usage limit", "error: unexpected argument --frobnicate found"]],
-  ["a warning event, then a dropped stream", ['{"type":"warning","message":"You have used 90% of your usage limit"}', '{"type":"error","message":"stream disconnected before completion: error decoding response body"}'], []],
-  ["a tool log line that says too many requests, then Not logged in", [], ["tool curl: 429 Too Many Requests from example.test", "Not logged in"]],
-])("only the final error line counts: %s keeps the retry and never reaches Claude", async (_, stdout, stderr) => withFakeClis(async (root, env, calls) => {
-  codexPrinting(root, stdout, stderr);
-  const answer = await askModelOrClaude("reviewer", codexRow, { prompt: "Review it", cwd: root }, env, 10_000);
-  expect(answer).toMatchObject({ ok: false, model: "codex-model", cause: expect.stringMatching(/\(after a retry\)$/) });
-  expect(answer).not.toHaveProperty("stop");
-  expect(calls()).toBe("codex\ncodex\n");
-}));
-
-const hang = "exec tail -f /dev/null";
-const reconnect429 = "ERROR: Reconnecting... 1/5 (unexpected status 429 Too Many Requests)";
-
-test.each<[string, string[]]>([
-  ["one reconnect line that names a 429", [reconnect429]],
-  ["one reconnect line with usage_limit_reached", ["ERROR: Reconnecting... 1/5 (usage_limit_reached)"]],
-  ["one reconnect line with model_cooldown", ["ERROR: Reconnecting... 1/5 (model_cooldown)"]],
-  ["two quota reconnect lines with a log line between", [reconnect429, "INFO codex_core: retrying the turn", "ERROR: Reconnecting... 2/5 (unexpected status 429 Too Many Requests)"]],
-])("a Codex call that hangs after %s switches to Claude as quota, long before its limit", async (_, stderr) => withFakeClis(async (root, env, calls) => {
-  codexPrinting(root, [], stderr, hang);
-  const started = Date.now();
-  expect(await askModelOrClaude("judge", codexRow, { prompt: "Judge it", cwd: root }, { ...env, HEDGE_PROOF_QUOTA_GRACE_MS: "50" }, 3_000)).toMatchObject({ ok: true, model: `claude-model (${quotaFallbackMark} codex-model)` });
-  expect(Date.now() - started).toBeLessThan(2_500);
-  expect(calls()).toBe("codex\nclaude\n");
-}));
-
-test("a Codex call whose limit ends while a quota line waits counts as quota and switches", async () => withFakeClis(async (root, env, calls) => {
-  codexPrinting(root, [], [reconnect429], hang);
-  expect(await askModelOrClaude("reviewer", codexRow, { prompt: "Review it", cwd: root }, { ...env, HEDGE_PROOF_QUOTA_GRACE_MS: "60000" }, 1_000)).toMatchObject({ ok: true, model: `claude-model (${quotaFallbackMark} codex-model)` });
-  expect(calls()).toBe("codex\nclaude\n");
-}));
-
-test("a bare reconnect line and silence switches as stalled while reconnecting, not as quota, and names that in the model and in a Claude failure", async () => withFakeClis(async (root, env, calls) => {
-  codexPrinting(root, [], ["ERROR: Reconnecting... 1/5"], hang);
-  const quick = { ...env, HEDGE_PROOF_RECONNECT_STALL_MS: "50" };
-  expect(await askModelOrClaude("reviewer", codexRow, { prompt: "Review it", cwd: root }, quick, 3_000)).toMatchObject({ ok: true, model: "claude-model (after Codex stalled while reconnecting on codex-model)" });
-  expect(calls()).toBe("codex\nclaude\n");
-  const failed = await askModelOrClaude("reviewer", codexRow, { prompt: "Review it", cwd: root }, { ...quick, FAKE_CLAUDE_ERROR: "boom" }, 3_000);
-  expect(failed).toEqual({ ok: false, model: "claude-model (after Codex stalled while reconnecting on codex-model)", cause: "Claude failed after Codex stalled while reconnecting: exit 1: boom (after a retry)" });
-  expect(isQuotaExhausted(failed.ok ? undefined : failed.cause)).toBe(false);
-}));
-
-test("a call that can switch waits at most 15 s after a quota line and 2 min after a bare reconnect line", () => {
-  expect(switchLimits({})).toEqual({ quotaMs: 15_000, reconnectMs: 120_000 });
-  expect(switchLimits({ HEDGE_PROOF_QUOTA_GRACE_MS: "5000", HEDGE_PROOF_RECONNECT_STALL_MS: "50" })).toEqual({ quotaMs: 5_000, reconnectMs: 50 });
-  expect(switchLimits({ HEDGE_PROOF_QUOTA_GRACE_MS: "600000", HEDGE_PROOF_RECONNECT_STALL_MS: "soon" })).toEqual({ quotaMs: 15_000, reconnectMs: 120_000 });
-});
-
 test.each<["claude" | "gpt", string]>([["claude", independenceOf(false)], ["gpt", independenceOf(true)]])(
-  "with a %s author, the Claude stand-in is told its family truthfully",
+  "with a %s author, the Claude stand-in's opening line names its family truthfully, and PR text that quotes that wording reaches it unchanged",
   async (author, wording) => withFakeClis(async (root, env) => {
-    const prompt = `You review a pull request as an independent reviewer ${independenceOf(true)}. Work read-only.`;
+    const quoted = `+  const independence = "${independenceOf(true)}";`;
+    const prompt = `You review a pull request as an independent reviewer ${independenceOf(true)}. Work read-only.\n\n## Diff\n${quoted}\n`;
     expect(await askModelOrClaude("reviewer", codexRow, { prompt, cwd: root }, env, 10_000, false, author)).toMatchObject({ ok: true });
-    expect(readFileSync(join(root, "claude-prompt"), "utf8")).toContain(`independent reviewer ${wording}. Work read-only.`);
+    const sent = readFileSync(join(root, "claude-prompt"), "utf8");
+    expect(sent.split("\n")[0]).toBe(`You review a pull request as an independent reviewer ${wording}. Work read-only.`);
+    expect(sent).toContain(quoted);
   }),
 );

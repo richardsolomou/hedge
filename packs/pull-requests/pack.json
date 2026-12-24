@@ -167,7 +167,7 @@
     },
     {
       "key": "pull-requests.quotaFallback",
-      "question": "When a Codex reviewer or judge stops on spent quota, should hedge run the same call once on the Claude review row?",
+      "question": "When a Codex reviewer or judge stops on spent quota, should hedge run the same call once on Claude? One reconnect line, even with a 429, switches only after 5 quiet minutes.",
       "type": "choice",
       "default": "off",
       "ask": "never",

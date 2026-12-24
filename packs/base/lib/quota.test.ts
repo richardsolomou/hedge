@@ -75,11 +75,11 @@ test("one line that says Codex spent its retries on quota starts the grace, and 
   }
 });
 
-const switching = { quotaMs: 15_000, reconnectMs: 120_000 };
+const lone = 5 * 60_000;
 
-function switchingWatch(timings = switching) {
+function switchingWatch() {
   const stalls: string[] = [];
-  const watch = quotaWatch(5 * 60_000, (line, kind) => stalls.push(`${kind}: ${line}`), timings);
+  const watch = quotaWatch(lone, (line) => stalls.push(line), 15_000);
   return { watch, stalls, stdout: watch.stream(), stderr: watch.stream() };
 }
 
@@ -90,74 +90,41 @@ function withFakeTimers(check: () => void) {
 
 test.each([
   "Reconnecting... 1/5 (unexpected status 429 Too Many Requests)",
-  "ERROR: Reconnecting... 1/5 (unexpected status 429: usage_limit_reached)",
   "ERROR: Reconnecting... 1/5 (usage_limit_reached)",
   "ERROR: Reconnecting... 1/5 (model_cooldown)",
-])("a call that can switch stalls on quota 15 s after one quota line and silence (%s)", (line) => withFakeTimers(() => {
-  const { watch, stalls, stderr } = switchingWatch();
+])("a call that can switch keeps running past 15 s after one quota line, since Codex may think in silence, and stops after the 5 minute grace (%s)", (line) => withFakeTimers(() => {
+  const { stalls, stderr } = switchingWatch();
   stderr.observe(`${line}\n`);
-  jest.advanceTimersByTime(14_999);
+  jest.advanceTimersByTime(lone - 1);
   expect(stalls).toEqual([]);
   jest.advanceTimersByTime(1);
-  expect(stalls).toEqual([`quota: ${line}`]);
-  expect(watch.quotaPending()).toBe(true);
+  expect(stalls).toEqual([line]);
 }));
 
-test("without the switch, one quota line and silence still waits as before, and a bare usage_limit_reached is no quota line", () => withFakeTimers(() => {
-  const stalls: string[] = [];
-  const watch = quotaWatch(5 * 60_000, (line) => stalls.push(line));
-  watch.stream().observe("Reconnecting... 1/5 (unexpected status 429 Too Many Requests)\n");
-  jest.advanceTimersByTime(20 * 60_000);
-  expect(stalls).toEqual([]);
-  expect(watch.quotaPending()).toBe(false);
-  expect(quotaLine("ERROR: Reconnecting... 1/5 (usage_limit_reached)")).toBeUndefined();
-  expect(quotaLine("ERROR: Reconnecting... 1/5 (usage_limit_reached)", false, true)).toBeDefined();
-}));
-
-test("the switch timer starts on the first quota line: a second quota line does not restart it", () => withFakeTimers(() => {
-  const { stalls, stderr } = switchingWatch();
-  stderr.observe("Reconnecting... 1/5 (unexpected status 429 Too Many Requests)\n");
-  jest.advanceTimersByTime(10_000);
-  stderr.observe("Reconnecting... 2/5 (unexpected status 429 Too Many Requests)\n");
-  jest.advanceTimersByTime(5_000);
-  expect(stalls).toEqual(["quota: Reconnecting... 1/5 (unexpected status 429 Too Many Requests)"]);
-}));
-
-test("two quota lines with a log line between them still stall a call that can switch", () => withFakeTimers(() => {
+test("a second quota line stops a call that can switch 15 s later, also with a log line between them", () => withFakeTimers(() => {
   const { stalls, stdout, stderr } = switchingWatch();
   stderr.observe("Reconnecting... 1/5 (unexpected status 429 Too Many Requests)\n");
   stdout.observe("thinking\n");
+  jest.advanceTimersByTime(60_000);
   stderr.observe("Reconnecting... 2/5 (unexpected status 429 Too Many Requests)\n");
-  jest.advanceTimersByTime(15_000);
-  expect(stalls).toEqual(["quota: Reconnecting... 2/5 (unexpected status 429 Too Many Requests)"]);
+  jest.advanceTimersByTime(14_999);
+  expect(stalls).toEqual([]);
+  jest.advanceTimersByTime(1);
+  expect(stalls).toEqual(["Reconnecting... 2/5 (unexpected status 429 Too Many Requests)"]);
 }));
 
-test("spent retries stall a call that can switch at once, with no grace", () => withFakeTimers(() => {
+test("spent retries stop a call that can switch within 15 s", () => withFakeTimers(() => {
   const { stalls, stderr } = switchingWatch();
   stderr.observe("ERROR: exceeded retry limit, last status: 429 Too Many Requests\n");
-  jest.advanceTimersByTime(0);
-  expect(stalls).toEqual(["quota: ERROR: exceeded retry limit, last status: 429 Too Many Requests"]);
+  jest.advanceTimersByTime(15_000);
+  expect(stalls).toEqual(["ERROR: exceeded retry limit, last status: 429 Too Many Requests"]);
 }));
 
-test("a bare reconnect line stalls a call that can switch after 2 quiet minutes as a reconnect stall, not quota, and output cancels it", () => withFakeTimers(() => {
-  const { watch, stalls, stdout, stderr } = switchingWatch();
+test("a bare reconnect line never stops a call, whether it can switch or not, and usage_limit_reached is a quota line only for a call that can switch", () => withFakeTimers(() => {
+  const { stalls, stderr } = switchingWatch();
   stderr.observe("ERROR: Reconnecting... 1/5\n");
-  jest.advanceTimersByTime(60_000);
-  stdout.observe("reading the diff\n");
-  jest.advanceTimersByTime(120_000);
-  expect(stalls).toEqual([]);
-  stderr.observe("ERROR: Reconnecting... 2/5\n");
-  jest.advanceTimersByTime(119_999);
-  expect(stalls).toEqual([]);
-  expect(watch.quotaPending()).toBe(false);
-  jest.advanceTimersByTime(1);
-  expect(stalls).toEqual(["reconnect: ERROR: Reconnecting... 2/5"]);
-}));
-
-test("without the switch, a bare reconnect line never stalls", () => withFakeTimers(() => {
-  const stalls: string[] = [];
-  const watch = quotaWatch(0, (line) => stalls.push(line));
-  watch.stream().observe("ERROR: Reconnecting... 1/5\n");
   jest.advanceTimersByTime(20 * 60_000);
   expect(stalls).toEqual([]);
+  expect(quotaLine("ERROR: Reconnecting... 1/5 (usage_limit_reached)")).toBeUndefined();
+  expect(quotaLine("ERROR: Reconnecting... 1/5 (usage_limit_reached)", false, true)).toBeDefined();
 }));
