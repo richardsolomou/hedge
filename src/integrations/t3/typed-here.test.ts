@@ -24,7 +24,9 @@ test("a message of a captured T3 thread is typed here; inherited, synthetic, att
   expect(await here([typed({}, { visibility: "inherited" })])).toEqual([["typed", false]]);
   expect(await here([typed({}, { visibility: "synthetic" })])).toEqual([["typed", false]]);
   expect(await here([typed({ attachments: [{ type: "file", name: "plan.md" }] })])).toEqual([["typed", false]]);
-  expect(await here([typed()], { ...captured.thread, linkOrigin: { sessionId: "s", label: "laptop" } })).toEqual([["typed", false]]);
+  const linkOrigin = { sessionId: "s", label: "laptop" };
+  expect(await here([typed()], { ...captured.thread, id: "mcp:launch:1", linkOrigin })).toEqual([["typed", true]]);
+  for (const id of ["thread:import:1", undefined]) expect([id, await here([typed()], { ...captured.thread, id, linkOrigin })]).toEqual([id, [["typed", false]]]);
   expect(await here([typed()], null)).toEqual([["typed", false]]);
   expect(await here([typed({ creationSource: "server" })])).toEqual([]);
 });

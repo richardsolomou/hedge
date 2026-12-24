@@ -86,7 +86,7 @@ async function merging(pr: Checkout, { head: current = head, pull = {}, closed, 
 
 const strangers: [string, TurnItem[], object?][] = [["agent", { createdBy: "agent", creationSource: "mcp" }], ["relay", { creationSource: "server" }], ["scheduled task", { scheduledTaskId: "task-1" }], ["relayed card answer", { messageId: "async-answer:r-1" }], ["attachment", { attachments: [{ type: "file", name: "plan.md" }] }], ["attached context", { context: { records: [] } }]]
   .map(([label, fields]) => [label as string, [typed("§", fields as Partial<Item>)]]);
-strangers.push(["delegated or inherited item", [typed("§", {}, 5, "inherited")]], ["thread moved from another machine", [typed("§")], { ...thread, linkOrigin: { sessionId: "s" } }]);
+strangers.push(["delegated or inherited item", [typed("§", {}, 5, "inherited")]], ["thread moved from another machine", [typed("§")], { ...thread, id: "thread:import:1", linkOrigin: { sessionId: "s" } }]);
 const saying = (items: TurnItem[], text: string) => items.map((turn) => ({ ...turn, item: { ...turn.item, text } }));
 
 test("a mode switch is the whole message in the listed forms, and nothing else", () => {
@@ -148,6 +148,7 @@ test("a singular command falls back to the last line when it names one of the op
   expect(await means(`${both}\n\nSay "ship it" to merge #42.\n`)).toBe(ref);
   expect(await means(`${both}\n\nSay "ship it" for #42 or 43.`)).toBe("refused");
   expect(await means(`${both}\n\nWaiting on CI.`)).toBe("refused");
+  expect(await means(`Two PRs.\n\nMerge ${ref} first, not\n#43.`)).toBe("refused");
   expect(await means(`${both}\n\n#42 waits.`, { "#42": { closedAt: at(2) } })).toBe("example/product#43");
   expect(await means(both, {}, "all")).toBe(`${ref} example/product#43`);
   expect(await means(both, {}, "both")).toBe(`${ref} example/product#43`);
@@ -559,6 +560,10 @@ test("after a typed merge is recorded, hedge proof gate prints no merge question
   expect(await recordMerge(pr, "merge #42")).toBe("ok");
   const gate = await pr.hedge("gate");
   expect([gate.code, gate.output.includes("merge question"), gate.output.includes("typed merge:")]).toEqual([0, false, false]);
+  // The gate has checked this head, so the word reaches another login's PR too, whatever head it was recorded at.
+  pr.pullRequestState({ body: graded("non-critical", "medium"), author: "robin" });
+  const theirs = await pr.hedge("gate");
+  expect([theirs.code, theirs.output.includes("merge question")]).toEqual([0, false]);
 }, 60_000);
 
 test("both commands read the typed words through Hedge's own T3 reader when no reader is given", async () => {

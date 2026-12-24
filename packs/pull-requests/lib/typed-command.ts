@@ -79,7 +79,7 @@ export function numbersIn(message: string): { whole: Name[]; last: Name[] } | un
   if (/[\u0000-\u0008]|\[\^[^\]]+\]/.test(message)) return undefined;
   const text = Bun.markdown.render(message, {
     link: shownLink, image: (alt) => `${hide} ${alt} ${show}`, codespan: shield, code: (code) => line(shield(code)),
-    paragraph: line, heading: line, listItem: line, tr: line, td: (cell) => ` ${cell} `, th: (cell) => ` ${cell} `, html: line,
+    paragraph: (text) => line(text.replaceAll("\n", " ")), heading: line, listItem: line, tr: line, td: (cell) => ` ${cell} `, th: (cell) => ` ${cell} `, html: line,
   }).replace(/<(\/?)([a-z][\w-]*)([^>]*)>/gi, shownTag);
   if (/<[!?]/.test(text) || text.includes(refuse!)) return undefined;
   const lines = [{ shown: "", hidden: "" }];

@@ -38,7 +38,7 @@ export type TurnItem = {
   };
   visibility?: string;
 };
-type ThreadHead = { linkOrigin?: unknown } | null | undefined;
+type ThreadHead = { id?: string; linkOrigin?: unknown } | null | undefined;
 type Run = { userMessageId?: string; requestedAt?: string };
 type BoundedThread = { projection: { visibleTurnItems: TurnItem[]; thread?: ThreadHead; runs?: Run[] }; historyCursor: string | null; hasMoreHistory: boolean };
 type HistoryPage = { items: TurnItem[]; nextCursor: string | null; hasMoreHistory: boolean };
@@ -128,9 +128,11 @@ export async function readTurnItems(client: Pick<T3HttpClient, "get">, threadId:
 
 export const answeredCap = 1000;
 const typedByUser = (item: TurnItem["item"]) => item.type === "user_message" && item.createdBy === "user" && ["web", "mobile"].includes(item.creationSource ?? "");
+// T3 marks a thread that a linked machine started, and one moved here with the messages typed there. Only the second has this id.
+const movedHere = ({ id, linkOrigin }: NonNullable<ThreadHead>) => linkOrigin != null && (typeof id !== "string" || id.startsWith("thread:import:"));
 // A message typedByUser counts as typed here when it is the thread's own item, in a thread that T3 shows and that did not
 // move here from another machine, with nothing attached, neither scheduled nor a card answer T3 relays as a message. A missing field fails.
-const typedHere = ({ item, visibility }: TurnItem, thread: ThreadHead) => Boolean(thread) && thread!.linkOrigin == null
+const typedHere = ({ item, visibility }: TurnItem, thread: ThreadHead) => Boolean(thread) && !movedHere(thread!)
   && visibility === "local" && Array.isArray(item.attachments) && item.attachments.length === 0 && item.context == null && item.scheduledTaskId == null
   && typeof item.messageId === "string" && !item.messageId.startsWith("async-answer:");
 
