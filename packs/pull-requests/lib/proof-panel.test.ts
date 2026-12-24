@@ -1135,7 +1135,7 @@ test("with pull-requests.quotaFallback on, lenses and the judge that hit Codex q
   pr.env.HEDGE_PROOF_JUDGE = undefined;
   pr.env.HEDGE_PROOF_JUDGE_MODEL = undefined;
   recordingModel(pr, "claude", clean);
-  writeFileSync(join(pr.env.PATH!.split(":")[0]!, "codex"), `#!/bin/sh\ncat >/dev/null\necho '{"type":"error","message":"exceeded retry limit, last status: 429 Too Many Requests"}'\nexit 1\n`, { mode: 0o755 });
+  writeFileSync(join(pr.env.PATH!.split(":")[0]!, "codex"), `#!/bin/sh\necho codex >> "${pr.home}/codex-runs"\ncat >/dev/null\necho '{"type":"error","message":"exceeded retry limit, last status: 429 Too Many Requests"}'\nexit 1\n`, { mode: 0o755 });
   const switched = "review-codex-model (after Codex quota on review-model)";
 
   const bin = pr.env.PATH!.split(":")[0]!;
@@ -1144,13 +1144,15 @@ test("with pull-requests.quotaFallback on, lenses and the judge that hit Codex q
   const failed = await pr.hedge("review", "--wait");
   expect(failed.code).toBe(1);
   expect(failed.output).toContain(`correctness: failed by gpt (review-model)`);
-  expect(failed.output).toContain("Claude failed after the Codex quota stop: exit 1: Claude is down (after a retry)");
+  expect(failed.output).toContain("Claude failed after the Codex quota stop: exit 1: Claude is down (after a retry) (after 1 attempt)");
+  expect(failed.output).toContain("risk: failed by gpt (review-model)");
+  expect(readFileSync(join(pr.home, "codex-runs"), "utf8")).toBe("codex\n".repeat(2));
 
   recordingModel(pr, "claude", clean);
   await pr.hedge("review", "--lens", "correctness");
   expect((await pr.hedge("review", "--wait")).code).toBe(0);
   const shown = (await pr.hedge("show")).output;
-  expect(shown).toContain(`correctness: done by gpt (${switched})`);
+  expect(shown).toContain(`correctness: done by claude (${switched})`);
   expect(shown.split("\n")[0]).toContain(switched);
   expect(readFileSync(join(pr.pullRequest, "reviews/1/findings.md"), "utf8")).toContain(`## Correctness lens, by ${switched}`);
   expect(readdirSync(join(pr.pullRequest, "reviews"))).toEqual(["1"]);
@@ -1161,8 +1163,10 @@ test("with pull-requests.quotaFallback on, lenses and the judge that hit Codex q
   expect(unavailable.output).toContain("judge: unavailable (Claude failed after the Codex quota stop: exit 1: Claude is down (after a retry))");
   expect(existsSync(join(pr.pullRequest, "judge")) ? readdirSync(join(pr.pullRequest, "judge")).filter((name) => name.endsWith(".json")) : []).toEqual([]);
 
-  recordingModel(pr, "claude", verdict());
+  const judge = recordingModel(pr, "claude", verdict());
   const gate = await pr.hedge("gate");
+  expect(judge.prompt()).toContain("in a fresh session, apart from the session that wrote it");
+  expect(judge.prompt()).not.toContain("from the model family that did not write it");
   expect(gate.output).toContain(`pass by ${switched}`);
   expect(gate.output).toContain("review and judge on Claude after Codex quota, same-family: the author is Claude too");
   expect(gate.code).toBe(0);

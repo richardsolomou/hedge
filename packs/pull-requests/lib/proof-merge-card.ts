@@ -2,7 +2,7 @@ import { isOneWayDoor, refText, riskCalloutOf, type DecisionState, type PrRef } 
 import type { PullRequest, Run } from "./pr-ci.ts";
 import { acceptor } from "./proof-end-table.ts";
 import { authorOf, knownIssues, reviewRecords, summaryGaps, type ProofIdentity, type ProofSummary } from "./proof.ts";
-import { quotaFallbackMark, type Family } from "./proof-models.ts";
+import { isSwitchedModel, type Family } from "./proof-models.ts";
 
 export type Timeline = { opened?: string; ready?: string; draft?: true };
 type CardInput = { ref: PrRef; summary: ProofSummary; body: string; timeline: Timeline; held?: string[]; fallback?: string };
@@ -13,7 +13,7 @@ export async function readQuotaFallback(home: string, head: ProofIdentity, judge
 }
 
 export function quotaFallbackNote(reviewers: (string | undefined)[], judge: string | undefined, author: Family | undefined) {
-  const switched = [reviewers.some((reviewer) => reviewer?.includes(quotaFallbackMark)) ? "review" : "", judge?.includes(quotaFallbackMark) ? "judge" : ""].filter(Boolean);
+  const switched = [reviewers.some(isSwitchedModel) ? "review" : "", isSwitchedModel(judge) ? "judge" : ""].filter(Boolean);
   if (!switched.length) return undefined;
   return `${switched.join(" and ")} on Claude after Codex quota${author === "claude" ? ", same-family: the author is Claude too" : ""}`;
 }

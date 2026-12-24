@@ -74,3 +74,90 @@ test("one line that says Codex spent its retries on quota starts the grace, and 
     jest.useRealTimers();
   }
 });
+
+const switching = { quotaMs: 15_000, reconnectMs: 120_000 };
+
+function switchingWatch(timings = switching) {
+  const stalls: string[] = [];
+  const watch = quotaWatch(5 * 60_000, (line, kind) => stalls.push(`${kind}: ${line}`), timings);
+  return { watch, stalls, stdout: watch.stream(), stderr: watch.stream() };
+}
+
+function withFakeTimers(check: () => void) {
+  jest.useFakeTimers();
+  try { check(); } finally { jest.useRealTimers(); }
+}
+
+test.each([
+  "Reconnecting... 1/5 (unexpected status 429 Too Many Requests)",
+  "ERROR: Reconnecting... 1/5 (unexpected status 429: usage_limit_reached)",
+  "ERROR: Reconnecting... 1/5 (usage_limit_reached)",
+  "ERROR: Reconnecting... 1/5 (model_cooldown)",
+])("a call that can switch stalls on quota 15 s after one quota line and silence (%s)", (line) => withFakeTimers(() => {
+  const { watch, stalls, stderr } = switchingWatch();
+  stderr.observe(`${line}\n`);
+  jest.advanceTimersByTime(14_999);
+  expect(stalls).toEqual([]);
+  jest.advanceTimersByTime(1);
+  expect(stalls).toEqual([`quota: ${line}`]);
+  expect(watch.quotaPending()).toBe(true);
+}));
+
+test("without the switch, one quota line and silence still waits as before, and a bare usage_limit_reached is no quota line", () => withFakeTimers(() => {
+  const stalls: string[] = [];
+  const watch = quotaWatch(5 * 60_000, (line) => stalls.push(line));
+  watch.stream().observe("Reconnecting... 1/5 (unexpected status 429 Too Many Requests)\n");
+  jest.advanceTimersByTime(20 * 60_000);
+  expect(stalls).toEqual([]);
+  expect(watch.quotaPending()).toBe(false);
+  expect(quotaLine("ERROR: Reconnecting... 1/5 (usage_limit_reached)")).toBeUndefined();
+  expect(quotaLine("ERROR: Reconnecting... 1/5 (usage_limit_reached)", false, true)).toBeDefined();
+}));
+
+test("the switch timer starts on the first quota line: a second quota line does not restart it", () => withFakeTimers(() => {
+  const { stalls, stderr } = switchingWatch();
+  stderr.observe("Reconnecting... 1/5 (unexpected status 429 Too Many Requests)\n");
+  jest.advanceTimersByTime(10_000);
+  stderr.observe("Reconnecting... 2/5 (unexpected status 429 Too Many Requests)\n");
+  jest.advanceTimersByTime(5_000);
+  expect(stalls).toEqual(["quota: Reconnecting... 1/5 (unexpected status 429 Too Many Requests)"]);
+}));
+
+test("two quota lines with a log line between them still stall a call that can switch", () => withFakeTimers(() => {
+  const { stalls, stdout, stderr } = switchingWatch();
+  stderr.observe("Reconnecting... 1/5 (unexpected status 429 Too Many Requests)\n");
+  stdout.observe("thinking\n");
+  stderr.observe("Reconnecting... 2/5 (unexpected status 429 Too Many Requests)\n");
+  jest.advanceTimersByTime(15_000);
+  expect(stalls).toEqual(["quota: Reconnecting... 2/5 (unexpected status 429 Too Many Requests)"]);
+}));
+
+test("spent retries stall a call that can switch at once, with no grace", () => withFakeTimers(() => {
+  const { stalls, stderr } = switchingWatch();
+  stderr.observe("ERROR: exceeded retry limit, last status: 429 Too Many Requests\n");
+  jest.advanceTimersByTime(0);
+  expect(stalls).toEqual(["quota: ERROR: exceeded retry limit, last status: 429 Too Many Requests"]);
+}));
+
+test("a bare reconnect line stalls a call that can switch after 2 quiet minutes as a reconnect stall, not quota, and output cancels it", () => withFakeTimers(() => {
+  const { watch, stalls, stdout, stderr } = switchingWatch();
+  stderr.observe("ERROR: Reconnecting... 1/5\n");
+  jest.advanceTimersByTime(60_000);
+  stdout.observe("reading the diff\n");
+  jest.advanceTimersByTime(120_000);
+  expect(stalls).toEqual([]);
+  stderr.observe("ERROR: Reconnecting... 2/5\n");
+  jest.advanceTimersByTime(119_999);
+  expect(stalls).toEqual([]);
+  expect(watch.quotaPending()).toBe(false);
+  jest.advanceTimersByTime(1);
+  expect(stalls).toEqual(["reconnect: ERROR: Reconnecting... 2/5"]);
+}));
+
+test("without the switch, a bare reconnect line never stalls", () => withFakeTimers(() => {
+  const stalls: string[] = [];
+  const watch = quotaWatch(0, (line) => stalls.push(line));
+  watch.stream().observe("ERROR: Reconnecting... 1/5\n");
+  jest.advanceTimersByTime(20 * 60_000);
+  expect(stalls).toEqual([]);
+}));

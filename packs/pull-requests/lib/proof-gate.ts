@@ -276,7 +276,7 @@ async function judgeDiff(head: ProofIdentity, known: Omit<JudgeInput, "cwd" | "f
   const reader = gitCommitReader(run, () => baseRefs(head, run, initial));
   const testOnly = testOnlyRange(reader, from, known.commit);
   return judge({ ...known, cwd: topLevel(run) ?? cwd, from, diff: diffOf(from, known.commit, run), testOnly, reverts: revertsIn(reader, from, known.commit), template: pullRequestTemplate(from, run) }, {
-    ask: (request) => askModelOrClaude("judge", row, request, env, reviewLimit(env)), model: modelLabel("judge", row, env),
+    ask: async (request) => askModelOrClaude("judge", row, request, env, reviewLimit(env), false, await authorOf(context.home, head)), model: modelLabel("judge", row, env),
     directory, commit: known.commit, now: now?.() ?? new Date(), failLimit,
     serialize: async (step) => { await mkdir(directory, { recursive: true, mode: 0o700 }); return withRoundLock(directory, await lock(), step); },
   });

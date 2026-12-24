@@ -2,9 +2,10 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { cliRow, leanClaude, modelFor, modelSessionEnv, modelTable, type ModelRow } from "../../base/lib/models.ts";
-import { quotaGraceMs, quotaWatch } from "../../base/lib/quota.ts";
+import { quotaGraceMs, quotaLine, quotaWatch, type StallKind, type Switching } from "../../base/lib/quota.ts";
 import { optionalStringSetting } from "../../base/lib/settings.ts";
 import { secretKinds } from "../../base/hooks/secret-guard.ts";
+import { independenceOf } from "./proof-review.ts";
 
 export const families = ["claude", "gpt"] as const;
 export type Family = (typeof families)[number];
@@ -51,7 +52,7 @@ export function securityRow(env: Record<string, string | undefined>): ModelRow |
 }
 
 export type Usage = { input?: number; cacheRead?: number; cacheWrite?: number; output?: number; total?: number; costUsd?: number };
-export type ModelAnswer = { ok: true; text: string; model: string; usage?: Usage } | { ok: false; cause: string; model: string; held?: true };
+export type ModelAnswer = { ok: true; text: string; model: string; usage?: Usage } | { ok: false; cause: string; model: string; held?: true; stop?: StallKind };
 export type ModelRequest = { readOnly?: true; prompt: string; cwd: string; readable?: string[]; images?: string[]; schema?: object; started?: (pid: number) => Promise<void> };
 export type Role = "reviewer" | "judge";
 
@@ -69,22 +70,30 @@ export const quotaFallbackMark = "after Codex quota on";
 
 const quotaFallbackOn = (env: Record<string, string | undefined>) => env.HEDGE_SETTINGS !== undefined && optionalStringSetting(quotaFallbackSetting, env) === "on";
 
-// A Codex call that stops on spent quota runs once more on Claude when the setting is on and no reviewer or judge override names the model.
-export async function askModelOrClaude(role: Role, row: ModelRow, request: ModelRequest, env: Record<string, string | undefined>, limit: number, pinned = false): Promise<ModelAnswer> {
+// A Codex call that stops on spent quota, or stalls while reconnecting, runs once more on Claude when the setting is on and no reviewer or judge override names the model.
+export async function askModelOrClaude(role: Role, row: ModelRow, request: ModelRequest, env: Record<string, string | undefined>, limit: number, pinned = false, author?: Family): Promise<ModelAnswer> {
   const prefix = prefixOf(role);
   const switches = row.provider === "codex" && !env[prefix] && (pinned || !env[`${prefix}_MODEL`]) && quotaFallbackOn(env);
-  const first = await askOnce(role, row, request, env, limit, pinned, switches);
-  if (!switches || first.ok || first.held || !isQuotaCause(first.cause)) return first;
+  const answered = await askOnce(role, row, request, env, limit, pinned, switches);
+  if (!switches || answered.ok || answered.held || !answered.stop) return answered;
+  const { stop, ...first } = answered;
   const claude = modelTable(env).find((candidate) => familyOf(candidate) === "claude" && ["fresh-eyes", "review", "review-codex"].includes(candidate.role));
   if (!claude) return { ...first, cause: `${first.cause}; the model table has no Claude review row to switch to` };
-  const answer = await askModel(role, claude, request, env, limit, true);
-  const model = `${answer.model} (${quotaFallbackMark} ${first.model})`;
-  return answer.ok ? { ...answer, model } : { ok: false, model, cause: `Claude failed after the Codex quota stop: ${answer.cause}`, ...answer.held ? { held: true } : {} };
+  // The prompt was written for a Codex reader; a Claude author makes the stand-in same-family.
+  const prompt = author === "claude" ? request.prompt.replaceAll(independenceOf(true), independenceOf(false)) : request.prompt;
+  const answer = await askModel(role, claude, { ...request, prompt }, env, limit, true);
+  const reason = stop === "quota" ? "quota" : "stalled while reconnecting";
+  const model = `${answer.model} (after Codex ${reason} on ${first.model})`;
+  const failed = stop === "quota" ? "Claude failed after the Codex quota stop" : "Claude failed after Codex stalled while reconnecting";
+  return answer.ok ? { ...answer, model } : { ok: false, model, cause: `${failed}: ${answer.cause}`, ...answer.held ? { held: true } : {} };
 }
 
-// A bare 429 is left out: a failed exit's last lines can carry it as a line number.
-const quotaText = /usage limit|rate_limit_error|rate limit reached|too many requests|are cooling down|model_cooldown/i;
-const isQuotaCause = (cause: string) => isQuotaExhausted(cause) || quotaText.test(cause);
+export const isSwitchedModel = (model: string | undefined) => /\(after Codex (?:quota|stalled while reconnecting) on /.test(model ?? "");
+export const isClaudeAfterSwitch = (cause: string | undefined) => Boolean(cause?.startsWith("Claude failed after "));
+
+// Only the final error line counts, read from its start, so a warning or a log line before another failure never switches.
+const finalQuota = /^\s*(?:error:?\s*)?(?:you'?ve hit your usage limit|you have hit your usage limit|usage_limit_reached|unexpected status 429)/i;
+const isFinalQuota = (line: string) => quotaLine(line, false, true) !== undefined || finalQuota.test(line);
 
 export const askModel = (role: Role, row: ModelRow, request: ModelRequest, env: Record<string, string | undefined>, limit: number, pinned = false) => askOnce(role, row, request, env, limit, pinned, false);
 
@@ -102,16 +111,18 @@ async function askOnce(role: Role, row: ModelRow, request: ModelRequest, env: Re
     const output = join(scratch, "answer.txt");
     const command = replacement ? ["sh", "-c", replacement] : await modelCommand({ ...row, model }, request, scratch, output);
     const lean = replacement ? undefined : row.provider;
-    const limits = { timeout, grace: graceOf(env.HEDGE_PROOF_QUOTA_GRACE_MS), events: lean !== undefined };
+    const grace = graceOf(env.HEDGE_PROOF_QUOTA_GRACE_MS);
+    const switching = quotaEnds ? switchLimits(env) : undefined;
+    const limits = { timeout, grace, events: lean !== undefined, switching };
     const headless = { ...env, HEDGE_HEADLESS: "1" };
     const { argv, env: spawnEnv } = lean === "claude" ? leanClaude(command, env.HOME ?? homedir(), headless, request.cwd) : { argv: command, env: headless };
     let answer = await spawnWithLimit(argv, request, spawnEnv, limits);
-    if (answer.transient && !(quotaEnds && isQuotaCause(answer.cause))) {
+    if (answer.transient && !answer.stop) {
       await Bun.sleep(retryDelayOf(env.HEDGE_PROOF_RETRY_DELAY_MS));
       answer = await spawnWithLimit(argv, request, spawnEnv, limits);
-      if (answer.transient) return { ok: false, cause: `${answer.cause} (after a retry)`, model };
+      if (answer.transient) return { ok: false, cause: `${answer.cause} (after a retry)`, model, ...answer.stop ? { stop: answer.stop } : {} };
     }
-    if (answer.cause !== undefined) return { ok: false, cause: answer.cause, model };
+    if (answer.cause !== undefined) return { ok: false, cause: answer.cause, model, ...answer.stop ? { stop: answer.stop } : {} };
     const reply = lean === "claude" ? claudeReply(answer.stdout)
       : lean === "codex" ? { text: await readFile(output, "utf8").catch(() => ""), usage: codexUsage(answer.stdout) }
       : { text: answer.stdout };
@@ -125,6 +136,15 @@ const retryDelayMs = 30_000;
 function retryDelayOf(value: string | undefined) {
   const delay = value?.trim() ? Number(value) : Number.NaN;
   return Number.isFinite(delay) && delay >= 0 ? delay : retryDelayMs;
+}
+
+const switchQuotaMs = 15_000;
+const reconnectStallMs = 120_000;
+
+// A call that can switch waits at most 15 s after a quota line, and 2 min after a bare reconnect line.
+export function switchLimits(env: Record<string, string | undefined>): Switching {
+  const stall = env.HEDGE_PROOF_RECONNECT_STALL_MS?.trim() ? Number(env.HEDGE_PROOF_RECONNECT_STALL_MS) : Number.NaN;
+  return { quotaMs: Math.min(graceOf(env.HEDGE_PROOF_QUOTA_GRACE_MS), switchQuotaMs), reconnectMs: Number.isFinite(stall) && stall >= 0 ? stall : reconnectStallMs };
 }
 
 function graceOf(value: string | undefined) {
@@ -184,28 +204,35 @@ function codexUsage(stdout: string) {
   return found;
 }
 
-type Spawned = { stdout: string; cause?: undefined; transient?: undefined } | { stdout?: undefined; cause: string; transient?: boolean };
-type Limits = { timeout: number; grace: number; events: boolean };
+// stop is set only for a call that can switch: why it stopped, so the caller switches instead of retrying.
+type Spawned = { stdout: string; cause?: undefined; transient?: undefined; stop?: undefined } | { stdout?: undefined; cause: string; transient?: boolean; stop?: StallKind };
+type Limits = { timeout: number; grace: number; events: boolean; switching?: Switching };
 
 export const quotaExhausted = "quota exhausted";
 export const isQuotaExhausted = (cause: string | undefined) => Boolean(cause?.startsWith(quotaExhausted));
 export const quotaExitCode = 4;
 
-async function spawnWithLimit(command: string[], request: ModelRequest, env: Record<string, string | undefined>, { timeout, grace, events }: Limits): Promise<Spawned> {
+async function spawnWithLimit(command: string[], request: ModelRequest, env: Record<string, string | undefined>, { timeout, grace, events, switching }: Limits): Promise<Spawned> {
   let child: Bun.Subprocess<Blob, "pipe", "pipe"> | undefined;
   let stop: ReturnType<typeof setTimeout> | undefined;
-  let stalled: string | undefined;
-  const watch = quotaWatch(grace, (line) => { stalled = line; if (child) stopGroup(child.pid); });
+  let stalled: { line: string; kind: StallKind } | undefined;
+  let quotaAtLimit: string | undefined;
+  const watch = quotaWatch(grace, (line, kind) => { stalled = { line, kind }; if (child) stopGroup(child.pid); }, switching);
+  const quota = switching ? { stop: "quota" as const } : {};
   try {
     const running = child = Bun.spawn(command, { cwd: request.cwd, env: modelSessionEnv(env), stdin: new Blob([request.prompt]), stdout: "pipe", stderr: "pipe", detached: true });
-    stop = setTimeout(() => stopGroup(running.pid), timeout);
+    stop = setTimeout(() => { if (switching && watch.quotaPending()) quotaAtLimit = watch.waiting(); stopGroup(running.pid); }, timeout);
     const [stdout, stderr, code] = await Promise.all([watched(child.stdout, events ? eventLines(watch.stream()) : watch.stream()), watched(child.stderr, watch.stream()), child.exited, request.started?.(child.pid)]);
-    if (stalled) return { cause: `${quotaExhausted}: no progress after "${stalled}"` };
+    if (stalled?.kind === "reconnect") return { cause: `stalled while reconnecting: no output for ${Math.round(switching!.reconnectMs / 1000)} s after "${stalled.line}"`, stop: "reconnect" };
+    if (stalled) return { cause: `${quotaExhausted}: no progress after "${stalled.line}"`, ...quota };
+    if (quotaAtLimit) return { cause: `${quotaExhausted}: no progress after "${quotaAtLimit}" until the ${Math.round(timeout / 1000)} s limit`, ...quota };
     if (child.signalCode) return { cause: `stopped by ${child.signalCode} at the ${Math.round(timeout / 1000)} s limit` };
-    if (code !== 0 && watch.waiting()) return { cause: `${quotaExhausted}: exit ${code} after "${watch.waiting()}"` };
+    if (code !== 0 && watch.waiting()) return { cause: `${quotaExhausted}: exit ${code} after "${watch.waiting()}"`, ...quota };
     if (code !== 0) {
-      const last = lastLines(stderr) || lastLines(stdout.split("\n").map((line) => eventMessage(line) ?? "").join("\n"));
-      return { cause: `exit ${code}${last ? `: ${last}` : ""}`, transient: true };
+      const messages = stdout.split("\n").map((line) => eventMessage(line) ?? "").join("\n");
+      const last = lastLines(stderr) || lastLines(messages);
+      const final = switching ? finalLine(stderr) ?? finalLine(messages) : undefined;
+      return { cause: `exit ${code}${last ? `: ${last}` : ""}`, transient: true, ...final !== undefined && isFinalQuota(final) ? quota : {} };
     }
     return { stdout };
   } catch (error) {
@@ -214,6 +241,7 @@ async function spawnWithLimit(command: string[], request: ModelRequest, env: Rec
   } finally { clearTimeout(stop); watch.stop(); }
 }
 
+const finalLine = (text: string) => text.split("\n").map((line) => line.trim()).filter(Boolean).at(-1);
 const lastLines = (text: string) => text.split("\n").map((line) => line.trim()).filter(Boolean).slice(-3).map((line) => line.slice(0, 200)).join(" | ");
 
 type Lines = { observe: (chunk: string) => void; end: () => void };

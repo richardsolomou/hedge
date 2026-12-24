@@ -339,10 +339,15 @@ line counts too. The cause starts with "quota exhausted", and hedge proof review
 HEDGE_PROOF_QUOTA_GRACE_MS changes the 5 minutes; 0 stops the run at once. Any other failed exit keeps the last lines
 of its stderr and runs once more after 30 seconds, so a restarted proxy can load its credentials;
 HEDGE_PROOF_RETRY_DELAY_MS changes the wait.
-With the setting pull-requests.quotaFallback on, a Codex reviewer or judge that stops on spent quota, or fails with a
-usage limit or "429 Too Many Requests", runs once more at once on the model table's Claude review row, without the
-retry. The evidence names that model with "after Codex quota on <Codex model>". HEDGE_PROOF_REVIEWER or
-HEDGE_PROOF_JUDGE, or an unpinned _MODEL override, keeps the call where it is. A Claude failure fails the call.
+With the setting pull-requests.quotaFallback on, a Codex reviewer or judge runs once more at once on the model table's
+Claude review row, without the retry, when it stops on spent quota or its final error line is a quota line. It stops
+at once after "exceeded retry limit", and at most 15 seconds after its first quota line, such as "Reconnecting... 1/5
+(unexpected status 429 Too Many Requests)", "usage_limit_reached" or "model_cooldown"; reaching its time limit in
+those 15 seconds counts as quota too. After a lone "Reconnecting... 1/5" and 2 minutes with no output it stops as
+"stalled while reconnecting" and switches too; HEDGE_PROOF_RECONNECT_STALL_MS changes the 2 minutes. The evidence
+names that model with "after Codex quota on <Codex model>" or "after Codex stalled while reconnecting on <Codex
+model>". HEDGE_PROOF_REVIEWER or HEDGE_PROOF_JUDGE, or an unpinned _MODEL override, keeps the call where it is. A
+Claude failure fails the call, and a panel lens that fails so ends without another attempt.
 
 A new --scope fixes or --scope final read ignores --lens and --knowledge and verifies the fixes. Only a user's
 --override with --lens requests another panel on that delta. Retrying a reserved panel keeps its lenses.
@@ -861,7 +866,7 @@ async function askReviewer(reserved: SingleRound, head: ProofIdentity, author: F
   const read = { from, commit: head.commit, diff, diffFile, note: leftOutNote(leftOut), crossFamily: otherFamily(row, author) };
   const prompt = fixes ? verifyPrompt({ ...read, fixes }) : await fullPrompt(reserved.scope, read, files, records, head, context);
   await writeFile(diffFile, diff, { mode: 0o600 });
-  const answer = await askModelOrClaude("reviewer", row, { prompt, cwd: topLevel(run) ?? cwd, readable: [join(home, ".agents/skills"), reserved.directory] }, env, limit);
+  const answer = await askModelOrClaude("reviewer", row, { prompt, cwd: topLevel(run) ?? cwd, readable: [join(home, ".agents/skills"), reserved.directory] }, env, limit, false, author);
   const label = reserved.round === "final" ? "The final read" : `Round ${reserved.round}`;
   if (!answer.ok) return reviewerFailure(reserved.directory, answer, label, print);
   if (fixes) return saveVerifyRead(reserved, head, { ...answer, label }, fixes, diff, print);

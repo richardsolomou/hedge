@@ -5,7 +5,7 @@ import { basename, dirname, join } from "node:path";
 import { anchorCheck } from "./finding-anchors.ts";
 import { withoutRiskCallout } from "./decision-ledger.ts";
 import { readJson, roundId, storeCapturedFindings, writeJson, type ProofIdentity } from "./proof.ts";
-import { askModelOrClaude, familyOf, isQuotaExhausted, otherFamily, quotaExitCode, reviewerRow, roleRow, sameFamilyRow, securityRow, quotaFallbackMark, type Family, type Usage } from "./proof-models.ts";
+import { askModelOrClaude, familyOf, isQuotaExhausted, otherFamily, quotaExitCode, reviewerRow, roleRow, sameFamilyRow, securityRow, isClaudeAfterSwitch, isSwitchedModel, type Family, type Usage } from "./proof-models.ts";
 import type { ModelRow } from "../../base/lib/models.ts";
 import { baseRule, capped, diffCap, plainDiff, reviewedDiff } from "./proof-review.ts";
 import { quote } from "../../hub/lib/machine.ts";
@@ -195,7 +195,7 @@ export async function runLens(directory: string, name: string, io: PanelIO) {
         return void await finishPanel(directory, io);
       }
       await save({ cause: cause = problem });
-      if (isQuotaExhausted(problem)) break;
+      if (isQuotaExhausted(problem) || isClaudeAfterSwitch(problem)) break;
     }
     await save({ state: "failed", finishedAt: io.now().toISOString(), cause: `${cause} (after ${status.attempts} attempt${status.attempts === 1 ? "" : "s"})` });
   });
@@ -215,7 +215,7 @@ async function askLens(directory: string, plan: Plan, lens: Plan["lenses"][numbe
   const prompt = lens.name === sweep ? `${brief}\n${await otherFindings(directory, plan)}` : brief;
   const answer = await askModelOrClaude("reviewer", lens.row, { prompt, cwd: plan.cwd, readable: plan.readable, started: slot.recordReviewer }, io.env, io.limit, lens.pinned === true || lens.security === true);
   if (!answer.ok) return answer.cause;
-  await record({ ...answer.usage ? { usage: answer.usage } : {}, model: answer.model.includes(quotaFallbackMark) ? answer.model : undefined });
+  await record({ ...answer.usage ? { usage: answer.usage } : {}, model: isSwitchedModel(answer.model) ? answer.model : undefined });
   await writeFile(lensFile(directory, lens.name, ".md"), answer.text + "\n", { mode: 0o600 });
   return laneProblem(answer.text, plan.changedFiles);
 }
@@ -503,7 +503,7 @@ export async function panelLines(directory: string, now: Date) {
     const ran = status.startedAt ? `, ${duration(new Date(status.startedAt), status.finishedAt ? new Date(status.finishedAt) : now)}` : "";
     const answer = lensFile(directory, name, ".md");
     const output = status.state === "done" || (status.state === "failed" && existsSync(answer)) ? answer : lensLog(directory, name);
-    return `${name}: ${status.state} by ${family ?? row.provider} (${status.model ?? model})${ran}, ${output}${status.cause && status.state !== "done" ? `: ${status.cause}` : ""}`;
+    return `${name}: ${status.state} by ${isSwitchedModel(status.model) ? "claude" : family ?? row.provider} (${status.model ?? model})${ran}, ${output}${status.cause && status.state !== "done" ? `: ${status.cause}` : ""}`;
   });
 }
 
