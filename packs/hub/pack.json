@@ -73,23 +73,9 @@
     },
     {
       "key": "hub.diskSweepDocker",
-      "question": "Should the disk sweep also remove Docker's unused build cache and dangling images? It never removes volumes or containers.",
+      "question": "Should the disk sweep also remove Docker's unused build cache and dangling images? It never removes volumes, containers or tagged images, and skips the prune unless the engine names itself as Docker.",
       "type": "boolean",
       "default": false,
-      "ask": "never"
-    },
-    {
-      "key": "hub.diskSweepStaleDays",
-      "question": "After how many days untouched may the disk sweep remove your entries in /tmp and in the folders you list for it? 0 turns this off.",
-      "type": "number",
-      "default": 0,
-      "ask": "never"
-    },
-    {
-      "key": "hub.diskSweepFolders",
-      "question": "Which cache folders may the disk sweep empty of entries untouched for that many days, separated by spaces, such as ~/.cache/my-tool? It refuses $HOME, /, Git checkouts, and anything in .t3, .local/share/hedge or .agents.",
-      "type": "string",
-      "default": "",
       "ask": "never"
     },
     {
@@ -172,12 +158,10 @@
         "hub.diskSweepGigabytes",
         "hub.diskAlertGigabytes",
         "hub.diskSweepDocker",
-        "hub.diskSweepStaleDays",
-        "hub.diskSweepFolders",
         "hub.threadFolder"
       ],
-      "sentence": "The hub cleans a devbox whose disk runs low with hedge prune and each tool's own cache cleaner, plus Docker, /tmp and listed cache folders when you turn them on, and names the largest folders only when that cannot free enough.",
-      "risk": "The sweep deletes only this. Through hedge prune: worktrees idle for 6 hours, or 24 when no T3 thread or agent owns them, whose commits are on the default branch or in a merged pull request, whose T3 thread is closed, or whose agent has been idle for a day. Their commits stay on their branch, but their lockfile and tool output changes are dropped. Also worktree folders that Git no longer tracks and no open T3 thread uses. Itself: the oldest part of a T3 boot log over 100 MB. Through pnpm store prune, uv cache prune and go clean -cache: caches those tools fill again. Only when you turn them on, and each only while the disk stays below the sweep floor, oldest first: through docker builder prune --all and docker image prune, Docker's unused build cache and dangling images; and your own entries in /tmp and in the folders you list that nothing touched for the days you set, that no process holds open, runs in or names, and that are no Git checkout. Those cleaners follow no symlink, and refuse $HOME, /, Git checkouts and anything in .t3, .local/share/hedge or .agents. It never runs Nix garbage collection and never removes Cargo build output, the uv cache folder, old T3 versions, Docker volumes or containers, or Bun's cache, which projects can link into. It deletes no other file. For the rest, you decide."
+      "sentence": "The hub cleans a devbox whose disk runs low with hedge prune and each tool's own cache cleaner, plus Docker's build cache when you turn it on, and names the largest folders only when that cannot free enough.",
+      "risk": "The sweep deletes only this. Through hedge prune: worktrees idle for 6 hours, or 24 when no T3 thread or agent owns them, whose commits are on the default branch or in a merged pull request, whose T3 thread is closed, or whose agent has been idle for a day. Their commits stay on their branch, but their lockfile and tool output changes are dropped. Also worktree folders that Git no longer tracks and no open T3 thread uses. Itself: the oldest part of a T3 boot log over 100 MB. Through pnpm store prune, uv cache prune and go clean -cache: caches those tools fill again. Only when you turn it on, through docker builder prune --all and docker image prune: Docker's unused build cache and dangling images, and only when the engine names itself as Docker. It never runs Nix garbage collection and never removes Cargo build output, the uv cache folder, old T3 versions, Docker volumes, containers or tagged images, or Bun's cache, which projects can link into. It deletes no other file. For the rest, you decide."
     },
     {
       "id": "linked-hub",

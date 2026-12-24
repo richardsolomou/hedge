@@ -1,5 +1,5 @@
-import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { existsSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
 import { freeBytes, freeInodeShare, inodeFloorShare, shownInodes } from "../../base/lib/disk.ts";
 import { trimLog } from "../../base/lib/prune.ts";
 import { numberSetting, resolvedSettings } from "../../base/lib/settings.ts";
@@ -13,17 +13,15 @@ const duMinutes = 5;
 const largestCount = 10;
 const megabyte = 1024 ** 2;
 const alertInodeShare = 0.05;
-const day = 24 * 60 * minute;
 const usage = "Usage: hedge disk-sweep [--dry-run] [--floor <gigabytes>] [--alert-floor <gigabytes>]";
 
 type Trim = { path: string; limitBytes: number; keepBytes: number };
+/** A read-only command whose output must match before the cleaner runs, and why. */
+type Guard = { argv: string[]; match: RegExp; why: string };
+/** A read-only command that shows, in a dry run, what the cleaner would remove. */
 type Preview = { argv: string[]; match?: RegExp };
-type Stale = { root: string; days: number };
 
-export type Cleaner = { name: string; tool: string; argv: string[]; preview?: Preview } | { name: string; trim: Trim } | { name: string; stale: Stale };
-
-/** What other processes are using: the paths they hold open or run in, and their command lines. */
-export type InUse = { paths: string[]; cmdlines: string[] };
+export type Cleaner = { name: string; tool: string; argv: string[]; guard?: Guard; preview?: Preview } | { name: string; trim: Trim };
 
 export type DiskSweepOptions = {
   home: string; dryRun: boolean; floorGigabytes: number; alertGigabytes: number;
@@ -33,10 +31,6 @@ export type DiskSweepOptions = {
   installed: (tool: string) => boolean;
   run: (argv: string[], timeoutMs: number) => Promise<Result>;
   trimLog: (path: string, limitBytes: number, keepBytes: number) => void;
-  uid: number;
-  now: () => number;
-  inUse: () => InUse;
-  remove: (path: string) => void;
   log: (line: string) => void;
   print: (line: string) => void;
 };
@@ -49,28 +43,29 @@ export function sweepCleaners(home: string, env: Env): Cleaner[] {
     { name: "pnpm store prune", tool: "pnpm", argv: ["pnpm", "store", "prune"] },
     { name: "uv cache prune", tool: "uv", argv: ["uv", "cache", "prune"] },
     { name: "go clean -cache", tool: "go", argv: ["go", "clean", "-cache"] },
-    ...extraCleaners(home, env),
+    ...(dockerSetting(env) ? dockerCleaners : []),
   ];
 }
 
-function optionalSetting<T>(env: Env, key: string, fallback: T): T {
-  const value = env.HEDGE_SETTINGS ? resolvedSettings(env)[key] : undefined;
-  return typeof value === typeof fallback ? (value as T) : fallback;
-}
+// Podman answers to `docker` too, and there `builder prune --all` removes tagged images. Only an engine
+// that names itself as Docker is pruned; an error, an empty answer or any other name skips the prune.
+const dockerEngine: Guard = {
+  argv: ["docker", "version", "--format", "{{.Server.Platform.Name}}"],
+  match: /^Docker (Engine|Desktop)\b/,
+  why: "the docker command does not name its engine as Docker, and on Podman this prune removes tagged images",
+};
 
-function extraCleaners(home: string, env: Env): Cleaner[] {
-  const docker: Cleaner[] = [
-    { name: "docker builder prune", tool: "docker", argv: ["docker", "builder", "prune", "--all", "--force"], preview: { argv: ["docker", "builder", "du"], match: /^Reclaimable:/ } },
-    { name: "docker image prune", tool: "docker", argv: ["docker", "image", "prune", "--force"], preview: { argv: ["docker", "image", "ls", "--filter", "dangling=true", "--format", "{{.ID}} {{.Size}}"] } },
-  ];
-  const days = optionalSetting(env, "hub.diskSweepStaleDays", 0);
-  const folders = optionalSetting(env, "hub.diskSweepFolders", "").split(/\s+/).filter(Boolean).map((folder) => (folder === "~" ? home : folder.startsWith("~/") ? join(home, folder.slice(2)) : folder));
-  const stale: Cleaner[] = days > 0 ? ["/tmp", ...folders].map((root) => ({ name: `remove stale entries of ${root}`, stale: { root, days } })) : [];
-  return [...(optionalSetting(env, "hub.diskSweepDocker", false) ? docker : []), ...stale];
+const dockerCleaners: Cleaner[] = [
+  { name: "docker builder prune", tool: "docker", argv: ["docker", "builder", "prune", "--all", "--force"], guard: dockerEngine, preview: { argv: ["docker", "builder", "du"], match: /^Reclaimable:/ } },
+  { name: "docker image prune", tool: "docker", argv: ["docker", "image", "prune", "--force"], guard: dockerEngine, preview: { argv: ["docker", "image", "ls", "--filter", "dangling=true", "--format", "{{.ID}} {{.Size}}"] } },
+];
+
+/** hub.diskSweepDocker, off when it is unset or not a boolean. */
+function dockerSetting(env: Env): boolean {
+  return env.HEDGE_SETTINGS ? resolvedSettings(env)["hub.diskSweepDocker"] === true : false;
 }
 
 const shownGigabytes = (bytes: number) => `${(bytes / gigabyte).toFixed(1)}G`;
-const shownSize = (bytes: number) => (bytes >= gigabyte ? shownGigabytes(bytes) : bytes >= megabyte ? `${(bytes / megabyte).toFixed(1)}M` : `${(bytes / 1024).toFixed(1)}K`);
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const lastLine = (text: string) => text.trim().split("\n").at(-1) ?? "";
 
@@ -81,12 +76,14 @@ export async function diskSweep(options: DiskSweepOptions): Promise<number> {
   options.log(`Sweep${options.dryRun ? " (dry run)" : ""}: ${shownFree()}, floor ${options.floorGigabytes}G.`);
   for (const cleaner of options.cleaners) {
     if ("tool" in cleaner && !options.installed(cleaner.tool)) { options.log(`Skipped ${cleaner.name}: ${cleaner.tool} is not installed.`); continue; }
-    if (options.dryRun) { options.log(await dryRunLine(cleaner, options)); continue; }
-    if (roomy()) {
+    if (!options.dryRun && roomy()) {
       options.log(`${shownFree()}, above ${floors}, so the sweep stops.`);
       return 0;
     }
-    options.log(`${await runCleaner(cleaner, options, roomy)} ${shownFree()}.`);
+    const blocked = "guard" in cleaner && cleaner.guard ? await guardBlocks(cleaner.guard, options) : undefined;
+    if (blocked) { options.log(`Skipped ${cleaner.name}: ${blocked}.`); continue; }
+    if (options.dryRun) { options.log(await dryRunLine(cleaner, options)); continue; }
+    options.log(`${await runCleaner(cleaner, options)} ${shownFree()}.`);
   }
   if (options.dryRun) return 0;
   if (roomy()) {
@@ -104,29 +101,33 @@ export async function diskSweep(options: DiskSweepOptions): Promise<number> {
   return 0;
 }
 
-async function dryRunLine(cleaner: Cleaner, options: DiskSweepOptions): Promise<string> {
+/** Why the guard holds the cleaner back, or undefined when its check passed. Any failure holds it back. */
+async function guardBlocks(guard: Guard, options: DiskSweepOptions): Promise<string | undefined> {
   try {
-    if ("stale" in cleaner) {
-      const found = staleEntries(cleaner.stale, options);
-      if (typeof found === "string") return `${found}`.replace("{name}", cleaner.name);
-      for (const entry of found) options.log(`Would remove ${entry.path}: ${shownSize(entry.bytes)}, untouched ${Math.floor((options.now() - entry.newest) / day)} days.`);
-      const bytes = found.reduce((sum, entry) => sum + entry.bytes, 0);
-      return found.length ? `${cleaner.name} would remove ${found.length} ${found.length === 1 ? "entry" : "entries"}, ${shownSize(bytes)} in all.` : `${cleaner.name} would remove nothing.`;
-    }
-    if (!("preview" in cleaner) || !cleaner.preview) return `Would run ${cleaner.name}.`;
-    const { argv, match } = cleaner.preview;
+    const ran = await options.run(guard.argv, cleanerMinutes * minute);
+    const answer = ran.stdout.trim();
+    if (ran.code === 0 && guard.match.test(answer)) return undefined;
+    return `${guard.why} (${guard.argv.join(" ")} ${ran.code === 0 ? `printed ${JSON.stringify(answer)}` : `failed with exit ${ran.code}`})`;
+  } catch (error) {
+    return `${guard.why} (${guard.argv.join(" ")} failed: ${errorText(error)})`;
+  }
+}
+
+async function dryRunLine(cleaner: Cleaner, options: DiskSweepOptions): Promise<string> {
+  if (!("preview" in cleaner) || !cleaner.preview) return `Would run ${cleaner.name}.`;
+  const { argv, match } = cleaner.preview;
+  try {
     const ran = await options.run(argv, cleanerMinutes * minute);
     if (ran.code !== 0) return `Would run ${cleaner.name}; ${argv.join(" ")} failed with exit ${ran.code}: ${lastLine(ran.stderr) || "it printed nothing"}.`;
     const lines = ran.stdout.split("\n").filter((line) => line.trim() && (!match || match.test(line)));
     return `Would run ${cleaner.name}: ${lines.length ? lines.join("; ") : "nothing to remove."}`;
   } catch (error) {
-    return `Would run ${cleaner.name}; its check failed: ${errorText(error)}.`;
+    return `Would run ${cleaner.name}; ${argv.join(" ")} failed: ${errorText(error)}.`;
   }
 }
 
-async function runCleaner(cleaner: Cleaner, options: DiskSweepOptions, roomy: () => boolean): Promise<string> {
+async function runCleaner(cleaner: Cleaner, options: DiskSweepOptions): Promise<string> {
   try {
-    if ("stale" in cleaner) return removeStale(cleaner, options, roomy);
     if ("trim" in cleaner) {
       options.trimLog(cleaner.trim.path, cleaner.trim.limitBytes, cleaner.trim.keepBytes);
       return `${cleaner.name}: done.`;
@@ -138,124 +139,6 @@ async function runCleaner(cleaner: Cleaner, options: DiskSweepOptions, roomy: ()
   } catch (error) {
     return `${cleaner.name} failed: ${errorText(error)}.`;
   }
-}
-
-type Entry = { path: string; bytes: number; newest: number };
-
-/** Why a folder must never be swept, or undefined when the sweep may look inside it. */
-function refusal(root: string, home: string): string | undefined {
-  if (!isAbsolute(root)) return "is not an absolute path";
-  const given = resolve(root);
-  if (given === "/") return "is /";
-  if (!existsSync(given) && !isSymlink(given)) return undefined;
-  if (isSymlink(given)) return "is a symlink, and the sweep never follows one";
-  if (!lstatSync(given).isDirectory()) return "is not a folder";
-  const real = realpathSync(given);
-  const homes = [...new Set([resolve(home), existsSync(home) ? realpathSync(home) : resolve(home)])];
-  const guarded = homes.flatMap((path) => [".t3", ".local/share/hedge", ".agents"].map((part) => join(path, part)));
-  const inside = (path: string, folder: string) => path === folder || !relative(folder, path).startsWith("..") && !isAbsolute(relative(folder, path));
-  for (const path of [given, real]) {
-    if (homes.includes(path)) return "is $HOME";
-    if (homes.some((me) => inside(me, path))) return "holds $HOME";
-    const within = guarded.find((folder) => inside(path, folder));
-    if (within) return `is in ${within}`;
-    const holds = guarded.find((folder) => inside(folder, path));
-    if (holds) return `holds ${holds}`;
-  }
-  for (let folder = real; ; folder = dirname(folder)) {
-    if (existsSync(join(folder, ".git"))) return "is in a Git checkout";
-    if (folder === dirname(folder)) return undefined;
-  }
-}
-
-function isSymlink(path: string): boolean {
-  try {
-    return lstatSync(path).isSymbolicLink();
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Walks an entry without following a symlink. Returns undefined as soon as any part of it
- * belongs to someone else, was touched since the cutoff, or cannot be read, so the sweep keeps it.
- */
-function measure(path: string, uid: number, cutoff: number): { bytes: number; newest: number } | undefined {
-  const stat = lstatSync(path);
-  if (stat.uid !== uid) return undefined;
-  // A folder's access time moves whenever anyone lists it, the sweep included, so only a file's counts.
-  let newest = Math.max(stat.mtimeMs, stat.ctimeMs, stat.isDirectory() ? 0 : stat.atimeMs);
-  let bytes = stat.blocks * 512;
-  if (newest >= cutoff) return undefined;
-  if (!stat.isDirectory()) return { bytes, newest };
-  for (const name of readdirSync(path)) {
-    const inner = measure(join(path, name), uid, cutoff);
-    if (!inner) return undefined;
-    bytes += inner.bytes;
-    newest = Math.max(newest, inner.newest);
-  }
-  return { bytes, newest };
-}
-
-/** The entries of a stale cleaner's folder that it may remove, oldest first, or the reason it looks at none. */
-function staleEntries(stale: Stale, options: DiskSweepOptions): Entry[] | string {
-  const refused = refusal(stale.root, options.home);
-  if (refused) return `Refused {name}: ${stale.root} ${refused}.`;
-  if (!existsSync(stale.root)) return `Skipped {name}: ${stale.root} does not exist.`;
-  const root = realpathSync(stale.root);
-  const cutoff = options.now() - stale.days * day;
-  const use = options.inUse();
-  const held = new Set<string>();
-  for (const open of use.paths) for (let path = open; path.startsWith("/") && !held.has(path); path = dirname(path)) held.add(path);
-  const busy = (path: string) => held.has(path) || use.cmdlines.some((line) => line.includes(path));
-  const entries: Entry[] = [];
-  for (const name of readdirSync(root)) {
-    const path = join(root, name);
-    try {
-      if (busy(path) || (!isSymlink(path) && existsSync(join(path, ".git")))) continue;
-      const size = measure(path, options.uid, cutoff);
-      if (!size) continue;
-      entries.push({ path, ...size });
-    } catch {
-      continue;
-    }
-  }
-  return entries.sort((a, b) => a.newest - b.newest);
-}
-
-function removeStale(cleaner: { name: string; stale: Stale }, options: DiskSweepOptions, roomy: () => boolean): string {
-  const found = staleEntries(cleaner.stale, options);
-  if (typeof found === "string") return found.replace("{name}", cleaner.name);
-  let removed = 0;
-  let bytes = 0;
-  const failed: string[] = [];
-  for (const entry of found) {
-    if (roomy()) break;
-    try {
-      options.remove(entry.path);
-      removed++;
-      bytes += entry.bytes;
-    } catch (error) {
-      failed.push(`${entry.path} (${errorText(error)})`);
-    }
-  }
-  const note = failed.length ? ` Could not remove ${failed.join(", ")}.` : "";
-  return `${cleaner.name}: removed ${removed} ${removed === 1 ? "entry" : "entries"}, ${shownSize(bytes)}.${note}`;
-}
-
-/** Reads /proc for every process but this one: a scan whose own command line names a path must not count as using it. */
-export function processUse(self = process.pid, proc = "/proc"): InUse {
-  const use: InUse = { paths: [], cmdlines: [] };
-  for (const pid of readdirSync(proc)) {
-    if (!/^\d+$/.test(pid) || Number(pid) === self) continue;
-    const dir = join(proc, pid);
-    const attempt = (read: () => void) => { try { read(); } catch { /* the process ended or is not ours */ } };
-    attempt(() => use.cmdlines.push(readFileSync(join(dir, "cmdline"), "utf8").split("\0").join(" ")));
-    for (const link of ["cwd", "root", "exe"]) attempt(() => use.paths.push(readlinkSync(join(dir, link))));
-    attempt(() => { for (const fd of readdirSync(join(dir, "fd"))) attempt(() => use.paths.push(readlinkSync(join(dir, "fd", fd)))); });
-    attempt(() => { for (const line of readFileSync(join(dir, "maps"), "utf8").split("\n")) { const path = line.split(/\s+/).slice(5).join(" "); if (path.startsWith("/")) use.paths.push(path); } });
-  }
-  return use;
 }
 
 async function largestFolders(options: DiskSweepOptions): Promise<string> {
@@ -293,7 +176,7 @@ function parseSweepArgs(args: string[]): SweepArgs {
 }
 
 export type DiskSweepContext = {
-  home: string; env: Env; now?: () => number;
+  home: string; env: Env;
   log?: (line: string) => void; print?: (line: string) => void;
 };
 
@@ -310,10 +193,6 @@ export async function diskSweepCommand(args: string[], context: DiskSweepContext
     installed: (tool) => (isAbsolute(tool) ? existsSync(tool) : Boolean(Bun.which(tool, { PATH: env.PATH ?? "" }))),
     run: (argv, timeoutMs) => spawnText(argv, env, { timeoutMs, cwd: home }),
     trimLog: (path, limitBytes, keepBytes) => trimLog(path, limitBytes, keepBytes, log),
-    uid: process.getuid?.() ?? -1,
-    now: context.now ?? Date.now,
-    inUse: () => processUse(),
-    remove: (path) => rmSync(path, { recursive: true }),
     log,
     print: context.print ?? ((line) => console.log(line)),
   });
