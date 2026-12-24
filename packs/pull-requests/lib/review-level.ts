@@ -1,4 +1,4 @@
-import { cardLabel, levelCardIn } from "./pr-card.ts";
+import { cardLabel, levelCardIn, typedChoice } from "./pr-card.ts";
 import { optionalStringSetting } from "../../base/lib/settings.ts";
 import { isProductionFile } from "./proof-checkout.ts";
 import { covers, live, refText, riskCalloutOf, tierOf, type DecisionState, type PrRef } from "./decision-ledger.ts";
@@ -106,10 +106,10 @@ const asksLevel = (decision: DecisionState, ref: PrRef) => decision.question.toL
 
 export const answeredLevel = (answer: string) => /^(?:(low|medium|high)|\d{4}-\d{2}-\d{2} "(low|medium|high)")$/.exec(answer.trim())?.slice(1).find(Boolean) as Level | undefined;
 
-export function levelCardChoice(question: string, choice: string, ref: PrRef) {
+export function levelCardChoice(question: string, choice: string, ref: PrRef, typed = false) {
   const card = levelCardIn(question, ref);
-  if (!card) throw new Error(`The user answered "${question}", not the level card. Ask "${levelPrompt(ref)}" with the options low, medium and high, with the PR as owner/repo#n, a Markdown link or its URL`);
-  const level = /^(low|medium|high)(?: \(recommended\))?$/i.exec(choice.trim())?.[1]?.toLowerCase() as Level | undefined;
+  if (!card) throw new Error(`The user answered "${question}", not the level card. Ask "${levelPrompt(ref)}" with the options low, medium and high, with the PR as owner/repo#n, a Markdown link or its URL${typed ? "; a typed level counts only right after your message whose last line is that question" : ""}`);
+  const level = (typed ? typedChoice(choice, [...levels]) : /^(low|medium|high)(?: \(recommended\))?$/i.exec(choice.trim())?.[1]?.toLowerCase()) as Level | undefined;
   if (!level) throw new Error(`The user chose "${choice}", which names no level. Ask the level card with the options low, medium and high`);
   return { level, head: card.head };
 }

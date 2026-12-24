@@ -3,8 +3,8 @@ import { existsSync, readdirSync } from "node:fs";
 import { access, link, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, join } from "node:path";
 import { normalized, type HeardAnswer } from "./proof-answers.ts";
-import { cardLabel, choseOption, isRoundCardFor, mergeCardIn } from "./pr-card.ts";
-import { agentsAcceptance, covers, fold, keptOwed, latestHold, live, mergeCardCondition, usersAcceptance, type Decision, type DecisionState, type Ledger, type Mark, type PrRef, type Tier } from "./decision-ledger.ts";
+import { cardLabel, choseOption, isRoundCardFor, mergeCardIn, typedChoice, typedWords } from "./pr-card.ts";
+import { agentsAcceptance, covers, fold, keptOwed, latestHold, live, mergeCardCondition, refText, usersAcceptance, type Decision, type DecisionState, type Ledger, type Mark, type PrRef, type Tier } from "./decision-ledger.ts";
 import type { Family, Usage } from "./proof-models.ts";
 import { quietReason, type DeltaKind, type QuietStep, type SameTree } from "./proof-delta.ts";
 import { captureText, runnerCapture, type Capture } from "./proof-provenance.ts";
@@ -601,11 +601,29 @@ export function askGap(identity: ProofIdentity, kind: string, reason: string, au
   return `Ask the user with your question tool. Question: "${gapQuestion(identity, kind, reason)}" Options: "${acceptGapOption}", "${keepGapOption}". When they choose "${acceptGapOption}", run ${recordGapCommand(identity, kind)}`;
 }
 
-export function requireRoundChoice(answer: HeardAnswer, ref: PrRef) {
+const fullRefs = ({ repository, pr }: PrRef) => [`#${pr}`, `${repository.split("/")[1]}#${pr}`, `${repository}#${pr}`, `https://github.com/${repository}/pull/${pr}`, `[${repository}#${pr}](https://github.com/${repository}/pull/${pr})`].map((text) => text.toLowerCase());
+
+/** A typed request that names the action and this PR in full, such as "run one more round for owner/repo#12". */
+export function asksRoundInFull(words: string, ref: PrRef) {
+  const request = /^run one more (?:review )?round (?:for|on) (\S+)$/.exec(typedWords(words) ?? "");
+  return request !== null && fullRefs(ref).includes(request[1]!);
+}
+
+function typedRoundChoice(answer: HeardAnswer, ref: PrRef, mode: Mode, ask: string) {
+  const asked = isRoundCardFor(answer.answered, ref, true);
+  if (asked && mode !== "supervised") throw new Error(`"${answer.words}" is a message the user typed right after a round question in your message, and this thread runs ${ref.repository} in mode ${mode}, where you never ask the round question: their reply does not count. Decide the round yourself within the caps, or stop`);
+  if (asksRoundInFull(answer.words, ref)) return { question: `${roundQuestion} ${refText(ref)}`, answer: runOption };
+  if (!asked) throw new Error(`"${answer.words}" is a message the user typed. It counts only as a request that names the action and the PR in full, such as "run one more round for ${refText(ref)}", or, in mode supervised, right after your message whose last line is "${roundQuestion} ${cardLabel(ref)}", with the reason on a line above it. ${ask}`);
+  if (typedChoice(answer.words, [runOption], "yes") === undefined) throw new Error(`The user typed "${answer.words}", not "${runOption}". Stop the review loop`);
+  return { answer: runOption };
+}
+
+export function requireRoundChoice(answer: HeardAnswer, ref: PrRef, mode: Mode = "supervised"): { question?: string; answer?: string } | undefined {
   const ask = `Ask the question that hedge proof printed, which starts "${roundQuestion} ${cardLabel(ref)}:", with the PR as owner/repo#n, a Markdown link or its URL, and the options "${runOption}" and "${stopOption}"`;
-  if (answer.source !== "question") throw new Error(`"${answer.words}" is a message the user typed. Only their answer to your question tool counts. ${ask}`);
+  if (answer.source !== "question") return typedRoundChoice(answer, ref, mode, ask);
   if (!isRoundCardFor(answer.answered, ref)) throw new Error(`"${answer.words}" answers another question ("${answer.answered}"). ${ask}`);
   if (!choseOption(runOption, answer.words)) throw new Error(`The user chose "${answer.words}", not "${runOption}". Stop the review loop`);
+  return undefined;
 }
 
 type RoundDecision = { decision?: Decision; recorded?: undefined } | { decision: DecisionMark; recorded: true };

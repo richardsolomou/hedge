@@ -94,11 +94,15 @@ proof asks for it, ask the question it prints with your question tool, with the 
 "Stop here"; in mode auto and mode full, never solicit that card, and confirm it with your question tool only when the
 user asks for another round, without switching modes. Use the question hedge proof prints when it prints one; otherwise
 start the question with "Run one more review round? <owner/repo>#<n>:", with the PR as owner/repo#n, a Markdown link or
-its URL, and the same two options. Only their choice of "Run one more round" there counts, quoted with the date they
+its URL, and the same two options. Their choice of "Run one more round" there counts, quoted with the date they
 gave it (quote the full label when it ends with " (Recommended)"), for example
---override '2026-10-24 "Run one more round"'. --thread names the T3 thread where they answered and defaults to this
-one (T3CODE_THREAD_ID). A typed message, a refusal, or a general rule, such as "ship everything autonomously", does
-not answer a round. The question names the PR, and an answer to the question of another PR does not count. The
+--override '2026-10-24 "Run one more round"'. A message they type counts in two forms. In every mode, a request
+that names the action and the PR in full, such as "run one more round for <owner/repo>#<n>", unless it comes right
+after your round question in mode auto or full. In mode supervised only, "yes" or "run one more round" typed right
+after your message whose last line is "Run one more review round? <owner/repo>#<n>", with the reason on a line above
+it and no other question mark in your turn. Quote their words as typed. --thread names the T3 thread where they
+answered and defaults to this one (T3CODE_THREAD_ID). A refusal, a quoted or relayed message, a message in a thread
+that Slack started, or a general rule, such as "ship everything autonomously", does not answer a round. The question names the PR, and an answer to the question of another PR does not count. The
 answer lands in the decision ledger as a 👤 review decision; one answer records one decision and starts one round.
 The round keeps the decision. List decisions with hedge decision list.
 A round starts only once its decision is in the ledger. A round that holds a decision stays reserved until the
@@ -613,8 +617,8 @@ standing rule. A gate holds
 the lock of the PR's judge directory while it asks the judge, and a second gate of that PR that finds no saved verdict for its
 inputs stops, names the process that holds it, and shares nothing to the decision ledger. A gate run with --wait keeps the failure it shared when it read CI as running; run the gate again once the first ends. A gate whose process ended leaves its lock to the next gate. A judge gap on HEAD (gap
 --kind judge) lets the gate pass once a decision in the ledger accepts it: the user's answer, recorded with hedge
-decision record --mark 👤, or your own 🤖 decision in mode auto or full. A refusal or a typed message never
-accepts it. The judge reads the condition of each accepted gap and fails one that HEAD breaks; the setting
+decision record --mark 👤, or your own 🤖 decision in mode auto or full. A refusal never accepts it, and a
+typed message only as hedge decision --help says. The judge reads the condition of each accepted gap and fails one that HEAD breaks; the setting
 pull-requests.criticalPathFiles gives it the repository's critical-path list. The gate reads the decision ledger from
 a fresh fetch and the Tier from the merge-risk callout at HEAD; without a fresh fetch, no ledger decision counts and the
 gate fails closed. It prints each 🤖 acceptance that lapsed. The setting
@@ -1014,9 +1018,8 @@ async function levelDecision(head: ProofIdentity, level: Level, before: Level, o
   const message = options.get("--message");
   if (message !== undefined) {
     let namedHead: string | undefined;
-    const heard = await hearUser({ class: "review", prs: [head], mark: "👤", message, thread: options.get("--thread"), fits: (answer) => {
-      if (answer.source !== "question") throw new Error(`"${answer.words}" is a message the user typed. Only their answer to the level card counts: ask "${levelPrompt(head)}" with your question tool, with the options low, medium and high`);
-      const chosen = levelCardChoice(answer.answered, answer.words, head);
+    const heard = await hearUser({ class: "review", prs: [head], mark: "👤", message, thread: options.get("--thread"), takesTyped: true, fits: (answer) => {
+      const chosen = levelCardChoice(answer.answered, answer.words, head, answer.source !== "question");
       namedHead = chosen.head;
       if (chosen.level !== level) throw new Error(`The user chose "${answer.words}", not "${level}". Run level set with the level they chose`);
     } }, context, ledger).catch(async (error: unknown) => { if (await setByThisAnswer(error, head, level, ledger)) return undefined; throw error; });
@@ -1363,8 +1366,8 @@ async function decisionOf(options: Map<string, string>, head: ProofIdentity, con
   const mode = () => read ??= context.modes(head.repository).then(({ mode }) => mode);
   const words = options.get("--override");
   if (words === undefined) return { mode };
-  await mode();
-  const decision = await hearUser({ class: "review", prs: [head], mark: "👤", words, thread: options.get("--thread"), fits: (heard) => requireRoundChoice(heard, head) }, context, ledgerOf(context));
+  const current = await mode();
+  const decision = await hearUser({ class: "review", prs: [head], mark: "👤", words, thread: options.get("--thread"), takesTyped: true, fits: (heard) => requireRoundChoice(heard, head, current) }, context, ledgerOf(context));
   return { mode, decision };
 }
 

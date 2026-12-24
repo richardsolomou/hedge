@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { readLinkedItemText, readLinkedMessages, type LinkedTimelineItem } from "./environments.ts";
 import { t3StatePath, t3UserData } from "./server.ts";
 import type { T3Client, T3HttpClient } from "./session.ts";
+import { asksUser, pairTypedReplies } from "./typed-reply.ts";
 
 export type PullRequestWatch = { headSha?: string; passed?: boolean; checksPending?: boolean; failedChecks?: string[]; passedChecks?: string[]; owedChecks?: string[]; awaitingApproval?: string[]; until?: string };
 export type ShellPullRequest = { repository: string; number: number; url: string; source?: string; snapshot?: { state?: string; headBranch?: string } | null; watch?: PullRequestWatch | null };
@@ -33,7 +34,7 @@ export type TurnItem = {
   item: {
     id?: string; type: string; createdBy?: string; creationSource?: string; messageId?: string; text?: string;
     startedAt: string; completedAt?: string | null; updatedAt?: string | null; requestId?: string;
-    questions?: Question[]; questionAnswer?: QuestionAnswer; allowCustomAnswer?: boolean;
+    questions?: Question[]; questionAnswer?: QuestionAnswer; allowCustomAnswer?: boolean; input?: unknown;
   };
 };
 type BoundedThread = { projection: { visibleTurnItems: TurnItem[] }; historyCursor: string | null; hasMoreHistory: boolean };
@@ -132,10 +133,13 @@ export async function readThreadWords(client: T3HttpClient, value: string, state
   const userWordAt = ({ item }: TurnItem) => (typedByUser(item) && Boolean(item.text)) || Object.keys(answerOf(item)?.answers ?? {}).length > 0;
   const items = await readTurnItems(client, threadId, (_oldest, _page, read) => !latestOnly || !read.some(userWordAt));
   const words: ThreadWord[] = [];
-  let lastAssistant = "";
-  for (const { item } of items) {
-    if (item.type === "assistant_message" && item.text) lastAssistant = item.text;
-    if (typedByUser(item) && item.text) words.push({ thread: threadId, id: item.messageId ?? item.id ?? "", text: item.text, answered: lastAssistant.slice(0, answeredCap), at: item.updatedAt ?? item.startedAt, source: "typed" });
+  const asked = pairTypedReplies(items.map(({ item }) => ({
+    type: item.type, text: item.text, typed: typedByUser(item) && Boolean(item.text),
+    userWord: item.type === "user_message" || Object.keys(answerOf(item)?.answers ?? {}).length > 0,
+    prompt: (item.type === "user_input_request" && !answerOf(item)) || (item.type === "dynamic_tool" && asksUser(item.input)),
+  })), !latestOnly);
+  for (const [index, { item }] of items.entries()) {
+    if (typedByUser(item) && item.text) words.push({ thread: threadId, id: item.messageId ?? item.id ?? "", text: item.text, answered: asked[index]!.slice(0, answeredCap), at: item.updatedAt ?? item.startedAt, source: "typed" });
     const answer = answerOf(item);
     Object.entries(answer?.answers ?? {}).forEach(([question, text], index) => words.push({
       thread: threadId, id: `${item.id}:${index}`, text: resolveAnswerText(item.questions, question, text), answered: (answer!.questionTextById[question] ?? question).slice(0, answeredCap), at: item.updatedAt ?? item.startedAt, source: "question",
@@ -206,11 +210,12 @@ const touchedSince = (item: Item, after: string) => [item.startedAt, item.update
 
 export async function readLinkedThreadWords(client: Pick<T3HttpClient, "callTool">, environmentId: string, threadId: string): Promise<ThreadWord[]> {
   const words: ThreadWord[] = [];
-  let lastAssistant = "";
-  for (const item of (await readLinkedMessages(client, environmentId, threadId)).items) {
-    if (item.type === "assistant_message" && item.text) lastAssistant = item.text;
+  const { items } = await readLinkedMessages(client, environmentId, threadId);
+  // The messages view leaves out cards and approval requests, so this reader cannot see what came between a question and a reply.
+  const asked = pairTypedReplies(items.map((item) => ({ type: item.type, text: item.text, typed: typedByUserRemotely(item) && Boolean(item.text) })), false);
+  for (const [index, item] of items.entries()) {
     if (typedByUserRemotely(item) && item.text) {
-      words.push({ thread: threadId, id: item.itemId, text: (await readLinkedItemText(client, environmentId, threadId, item))!, answered: lastAssistant.slice(0, answeredCap), at: item.updatedAt, source: "typed" });
+      words.push({ thread: threadId, id: item.itemId, text: (await readLinkedItemText(client, environmentId, threadId, item))!, answered: asked[index]!, at: item.updatedAt, source: "typed" });
     }
   }
   return words;
