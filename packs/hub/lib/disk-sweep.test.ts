@@ -305,6 +305,7 @@ test("a stale cleaner refuses $HOME, /, a folder that holds $HOME, a relative pa
   for (const name of [".t3/worktrees/old", ".local/share/hedge/engine/old", ".agents/memory/old"]) touch(join(me, name, "file"), 30);
   touch(join(checkout, ".git/HEAD"), 30);
   touch(join(checkout, "node_modules/old/file"), 30);
+  symlinkSync(me, join(sandbox, "alias"));
   const cases: Array<[string, string]> = [
     [me, "is $HOME"],
     ["/", "is /"],
@@ -317,6 +318,8 @@ test("a stale cleaner refuses $HOME, /, a folder that holds $HOME, a relative pa
     [join(me, ".local/share/hedge"), `is in ${join(me, ".local/share/hedge")}`],
     [join(me, ".local"), `holds ${join(me, ".local/share/hedge")}`],
     [join(me, ".agents/memory"), `is in ${join(me, ".agents")}`],
+    [`${me}/dev/../.t3/`, `is in ${join(me, ".t3")}`],
+    [join(sandbox, "alias/.agents/memory"), `is in ${join(me, ".agents")}`],
   ];
   for (const [root, reason] of cases) {
     const run = stale(root, { home: me });
