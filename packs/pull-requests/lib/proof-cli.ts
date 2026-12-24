@@ -11,7 +11,7 @@ import { autonomyOf, gradeOf, type Grade } from "./proof-autonomy.ts";
 import { NoMode, rememberingThreads, t3Threads, type Mode, type Modes, type ReadThreads } from "./mode.ts";
 import { ciOf, readComment, readPullRequest, restJson, runIn, type PullRequest } from "./pr-ci.ts";
 import { isCommitSha } from "./proof-end-table.ts";
-import { askModel, family, isQuotaExhausted, otherFamily, modelLabel, quotaExitCode, readRubric, reviewerRow, sessionFamily, skillReferences, verifyRow, type Family, type Usage } from "./proof-models.ts";
+import { askModelOrClaude, family, isQuotaExhausted, otherFamily, modelLabel, quotaExitCode, readRubric, reviewerRow, sessionFamily, skillReferences, verifyRow, type Family, type Usage } from "./proof-models.ts";
 import { runProof, type RunIO } from "./proof-run.ts";
 import { requireMutationSweep } from "./proof-mutation-sweep.ts";
 import { combinedLens, lensBrief, lensIdle, lensLog, panelLenses, panelLines, publishPanel, readPlan, recordWorker, requeueFailed, resolveLens, runLens, stagedPlan, stagePanel, waitForPanel, withRoundLock, lockNewRound, processStart, roundLock, RoundBusy, RoundGone, type Lens, type LockOwner, type PanelIO, type Plan, type RoundLock, type StartTime } from "./proof-panel.ts";
@@ -339,6 +339,10 @@ line counts too. The cause starts with "quota exhausted", and hedge proof review
 HEDGE_PROOF_QUOTA_GRACE_MS changes the 5 minutes; 0 stops the run at once. Any other failed exit keeps the last lines
 of its stderr and runs once more after 30 seconds, so a restarted proxy can load its credentials;
 HEDGE_PROOF_RETRY_DELAY_MS changes the wait.
+With the setting pull-requests.quotaFallback on, a Codex reviewer or judge that stops on spent quota, or fails with a
+usage limit or "429 Too Many Requests", runs once more at once on the model table's Claude review row, without the
+retry. The evidence names that model with "after Codex quota on <Codex model>". HEDGE_PROOF_REVIEWER or
+HEDGE_PROOF_JUDGE, or an unpinned _MODEL override, keeps the call where it is. A Claude failure fails the call.
 
 A new --scope fixes or --scope final read ignores --lens and --knowledge and verifies the fixes. Only a user's
 --override with --lens requests another panel on that delta. Retrying a reserved panel keeps its lenses.
@@ -857,7 +861,7 @@ async function askReviewer(reserved: SingleRound, head: ProofIdentity, author: F
   const read = { from, commit: head.commit, diff, diffFile, note: leftOutNote(leftOut), crossFamily: otherFamily(row, author) };
   const prompt = fixes ? verifyPrompt({ ...read, fixes }) : await fullPrompt(reserved.scope, read, files, records, head, context);
   await writeFile(diffFile, diff, { mode: 0o600 });
-  const answer = await askModel("reviewer", row, { prompt, cwd: topLevel(run) ?? cwd, readable: [join(home, ".agents/skills"), reserved.directory] }, env, limit);
+  const answer = await askModelOrClaude("reviewer", row, { prompt, cwd: topLevel(run) ?? cwd, readable: [join(home, ".agents/skills"), reserved.directory] }, env, limit);
   const label = reserved.round === "final" ? "The final read" : `Round ${reserved.round}`;
   if (!answer.ok) return reviewerFailure(reserved.directory, answer, label, print);
   if (fixes) return saveVerifyRead(reserved, head, { ...answer, label }, fixes, diff, print);

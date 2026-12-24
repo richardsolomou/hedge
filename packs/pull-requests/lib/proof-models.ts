@@ -3,6 +3,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { cliRow, leanClaude, modelFor, modelSessionEnv, modelTable, type ModelRow } from "../../base/lib/models.ts";
 import { quotaGraceMs, quotaWatch } from "../../base/lib/quota.ts";
+import { optionalStringSetting } from "../../base/lib/settings.ts";
 import { secretKinds } from "../../base/hooks/secret-guard.ts";
 
 export const families = ["claude", "gpt"] as const;
@@ -63,7 +64,31 @@ export function modelLabel(role: Role, row: ModelRow, env: Record<string, string
   return replacement ? (override || `command: ${replacement}`) : ((!pinned && override) || row.model);
 }
 
-export async function askModel(role: Role, row: ModelRow, request: ModelRequest, env: Record<string, string | undefined>, limit: number, pinned = false): Promise<ModelAnswer> {
+export const quotaFallbackSetting = "pull-requests.quotaFallback";
+export const quotaFallbackMark = "after Codex quota on";
+
+const quotaFallbackOn = (env: Record<string, string | undefined>) => env.HEDGE_SETTINGS !== undefined && optionalStringSetting(quotaFallbackSetting, env) === "on";
+
+// A Codex call that stops on spent quota runs once more on Claude when the setting is on and no reviewer or judge override names the model.
+export async function askModelOrClaude(role: Role, row: ModelRow, request: ModelRequest, env: Record<string, string | undefined>, limit: number, pinned = false): Promise<ModelAnswer> {
+  const prefix = prefixOf(role);
+  const switches = row.provider === "codex" && !env[prefix] && (pinned || !env[`${prefix}_MODEL`]) && quotaFallbackOn(env);
+  const first = await askOnce(role, row, request, env, limit, pinned, switches);
+  if (!switches || first.ok || first.held || !isQuotaCause(first.cause)) return first;
+  const claude = modelTable(env).find((candidate) => familyOf(candidate) === "claude" && ["fresh-eyes", "review", "review-codex"].includes(candidate.role));
+  if (!claude) return { ...first, cause: `${first.cause}; the model table has no Claude review row to switch to` };
+  const answer = await askModel(role, claude, request, env, limit, true);
+  const model = `${answer.model} (${quotaFallbackMark} ${first.model})`;
+  return answer.ok ? { ...answer, model } : { ok: false, model, cause: `Claude failed after the Codex quota stop: ${answer.cause}`, ...answer.held ? { held: true } : {} };
+}
+
+// A bare 429 is left out: a failed exit's last lines can carry it as a line number.
+const quotaText = /usage limit|rate_limit_error|rate limit reached|too many requests|are cooling down|model_cooldown/i;
+const isQuotaCause = (cause: string) => isQuotaExhausted(cause) || quotaText.test(cause);
+
+export const askModel = (role: Role, row: ModelRow, request: ModelRequest, env: Record<string, string | undefined>, limit: number, pinned = false) => askOnce(role, row, request, env, limit, pinned, false);
+
+async function askOnce(role: Role, row: ModelRow, request: ModelRequest, env: Record<string, string | undefined>, limit: number, pinned: boolean, quotaEnds: boolean): Promise<ModelAnswer> {
   const prefix = prefixOf(role);
   const replacement = env[prefix];
   const model = modelLabel(role, row, env, pinned);
@@ -81,7 +106,7 @@ export async function askModel(role: Role, row: ModelRow, request: ModelRequest,
     const headless = { ...env, HEDGE_HEADLESS: "1" };
     const { argv, env: spawnEnv } = lean === "claude" ? leanClaude(command, env.HOME ?? homedir(), headless, request.cwd) : { argv: command, env: headless };
     let answer = await spawnWithLimit(argv, request, spawnEnv, limits);
-    if (answer.transient) {
+    if (answer.transient && !(quotaEnds && isQuotaCause(answer.cause))) {
       await Bun.sleep(retryDelayOf(env.HEDGE_PROOF_RETRY_DELAY_MS));
       answer = await spawnWithLimit(argv, request, spawnEnv, limits);
       if (answer.transient) return { ok: false, cause: `${answer.cause} (after a retry)`, model };

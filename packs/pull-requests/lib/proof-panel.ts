@@ -5,7 +5,7 @@ import { basename, dirname, join } from "node:path";
 import { anchorCheck } from "./finding-anchors.ts";
 import { withoutRiskCallout } from "./decision-ledger.ts";
 import { readJson, roundId, storeCapturedFindings, writeJson, type ProofIdentity } from "./proof.ts";
-import { askModel, familyOf, isQuotaExhausted, otherFamily, quotaExitCode, reviewerRow, roleRow, sameFamilyRow, securityRow, type Family, type Usage } from "./proof-models.ts";
+import { askModelOrClaude, familyOf, isQuotaExhausted, otherFamily, quotaExitCode, reviewerRow, roleRow, sameFamilyRow, securityRow, quotaFallbackMark, type Family, type Usage } from "./proof-models.ts";
 import type { ModelRow } from "../../base/lib/models.ts";
 import { baseRule, capped, diffCap, plainDiff, reviewedDiff } from "./proof-review.ts";
 import { quote } from "../../hub/lib/machine.ts";
@@ -17,7 +17,7 @@ export type Lens = { name: string; title: string; family?: Family; row: ModelRow
 export type BriefInput = { title: string; body: string; base: string; from: string; commit: string; diff: string; diffFile: string; note: string; settled: string; owed: string; rubric: string };
 export type Cast = { family?: Family; model: string; row: ModelRow; security?: true; pinned?: true };
 export type Plan = { lenses: ({ name: string; title: string } & Cast)[]; changedFiles: string[]; from?: string; cwd: string; readable: string[]; level?: ReviewLevel; arguments?: string[] };
-type LensStatus = { state: "queued" | "running" | "done" | "failed"; attempts: number; startedAt?: string; finishedAt?: string; cause?: string; usage?: Usage };
+type LensStatus = { state: "queued" | "running" | "done" | "failed"; attempts: number; startedAt?: string; finishedAt?: string; cause?: string; usage?: Usage; model?: string };
 export type StartTime = (pid: number) => Promise<string | undefined>;
 export type LockOwner = { pid: number; now: () => Date; startTime: StartTime };
 export type PanelIO = LockOwner & { env: Record<string, string | undefined>; pause: () => Promise<void>; slots: string; slotCount: number; limit: number; cwd: string };
@@ -189,7 +189,7 @@ export async function runLens(directory: string, name: string, io: PanelIO) {
     let cause = status.cause ?? "no attempt ran";
     while (status.attempts < attemptsPerLens) {
       await save({ state: "running", attempts: status.attempts + 1, startedAt: status.startedAt ?? io.now().toISOString() });
-      const problem = await askLens(directory, plan, lens, io, slot, (usage) => save({ usage })).catch((error: Error) => error.message);
+      const problem = await askLens(directory, plan, lens, io, slot, (change) => save(change)).catch((error: Error) => error.message);
       if (problem === undefined) {
         await save({ state: "done", finishedAt: io.now().toISOString(), cause: undefined });
         return void await finishPanel(directory, io);
@@ -210,12 +210,12 @@ async function othersFinished(directory: string, io: PanelIO) {
   }
 }
 
-async function askLens(directory: string, plan: Plan, lens: Plan["lenses"][number], io: PanelIO, slot: Slot, record: (usage: Usage) => Promise<unknown>) {
+async function askLens(directory: string, plan: Plan, lens: Plan["lenses"][number], io: PanelIO, slot: Slot, record: (change: Pick<LensStatus, "usage" | "model">) => Promise<unknown>) {
   const brief = await readFile(lensFile(directory, lens.name, ".prompt.md"), "utf8");
   const prompt = lens.name === sweep ? `${brief}\n${await otherFindings(directory, plan)}` : brief;
-  const answer = await askModel("reviewer", lens.row, { prompt, cwd: plan.cwd, readable: plan.readable, started: slot.recordReviewer }, io.env, io.limit, lens.pinned === true || lens.security === true);
+  const answer = await askModelOrClaude("reviewer", lens.row, { prompt, cwd: plan.cwd, readable: plan.readable, started: slot.recordReviewer }, io.env, io.limit, lens.pinned === true || lens.security === true);
   if (!answer.ok) return answer.cause;
-  if (answer.usage) await record(answer.usage);
+  await record({ ...answer.usage ? { usage: answer.usage } : {}, model: answer.model.includes(quotaFallbackMark) ? answer.model : undefined });
   await writeFile(lensFile(directory, lens.name, ".md"), answer.text + "\n", { mode: 0o600 });
   return laneProblem(answer.text, plan.changedFiles);
 }
@@ -426,7 +426,8 @@ async function finishPanel(directory: string, io: { cwd: string }) {
   const plan = await requirePlan(directory);
   const statuses = await Promise.all(plan.lenses.map((lens) => readStatus(directory, lens.name)));
   if (statuses.some((status) => status.state !== "done")) return false;
-  const answers = await Promise.all(plan.lenses.map(async (lens) => `## ${lens.title} lens, by ${lens.model}\n\n${(await readFile(lensFile(directory, lens.name, ".md"), "utf8")).trim()}`));
+  const models = plan.lenses.map((lens, index) => statuses[index]!.model ?? lens.model);
+  const answers = await Promise.all(plan.lenses.map(async (lens, index) => `## ${lens.title} lens, by ${models[index]}\n\n${(await readFile(lensFile(directory, lens.name, ".md"), "utf8")).trim()}`));
   const round = await readJson<(ProofIdentity & { round: number | "final" }) | undefined>(join(directory, "round.json"), undefined);
   if (!round) throw new Error(`${directory} has no reservation`);
   const identity = { repository: round.repository, pr: round.pr, commit: round.commit };
@@ -434,7 +435,7 @@ async function finishPanel(directory: string, io: { cwd: string }) {
   const diff = plan.from ? roundDiff(checkoutOf(plan, io), plan.from, round.commit) : undefined;
   const anchors = diff ? anchorCheck(joined, diff, await earlierFindings(directory)) : "";
   if (anchors) await writeFile(join(directory, "anchors.md"), anchors + "\n", { mode: 0o600 });
-  await storeCapturedFindings(directory, identity, roundId(basename(directory)), joined, [...new Set(plan.lenses.map((lens) => lens.model))].join(", "));
+  await storeCapturedFindings(directory, identity, roundId(basename(directory)), joined, [...new Set(models)].join(", "));
   return true;
 }
 
@@ -502,7 +503,7 @@ export async function panelLines(directory: string, now: Date) {
     const ran = status.startedAt ? `, ${duration(new Date(status.startedAt), status.finishedAt ? new Date(status.finishedAt) : now)}` : "";
     const answer = lensFile(directory, name, ".md");
     const output = status.state === "done" || (status.state === "failed" && existsSync(answer)) ? answer : lensLog(directory, name);
-    return `${name}: ${status.state} by ${family ?? row.provider} (${model})${ran}, ${output}${status.cause && status.state !== "done" ? `: ${status.cause}` : ""}`;
+    return `${name}: ${status.state} by ${family ?? row.provider} (${status.model ?? model})${ran}, ${output}${status.cause && status.state !== "done" ? `: ${status.cause}` : ""}`;
   });
 }
 

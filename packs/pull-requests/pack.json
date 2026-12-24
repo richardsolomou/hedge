@@ -166,6 +166,23 @@
       "ask": "never"
     },
     {
+      "key": "pull-requests.quotaFallback",
+      "question": "When a Codex reviewer or judge stops on spent quota, should hedge run the same call once on the Claude review row?",
+      "type": "choice",
+      "default": "off",
+      "ask": "never",
+      "choices": [
+        {
+          "value": "off",
+          "label": "No, stop as quota exhausted"
+        },
+        {
+          "value": "on",
+          "label": "Yes, switch to Claude"
+        }
+      ]
+    },
+    {
       "key": "pull-requests.reviewFallback",
       "question": "What should hedge pr review tell an agent to do when no pack provides a review bot? {repo} and {pr} stand for the pull request.",
       "type": "string",

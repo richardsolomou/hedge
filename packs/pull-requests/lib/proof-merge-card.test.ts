@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { mergeCardGate, mergeGate } from "../../guards/hooks/merge-gate.ts";
 import { hearUser, type Hearing } from "./decision-cli.ts";
 import { mergeCardQuestion } from "./decision-ledger.ts";
+import { quotaFallbackNote } from "./proof-merge-card.ts";
 import { checkout, cleanFixtures, graded, noDecisions, reviewHead, settings, inRepoMode, type Checkout } from "./proof-testing.ts";
 
 afterEach(cleanFixtures);
@@ -429,4 +430,12 @@ test("matching a quoted Merge reads the ledger once across earlier heads, even o
   reads = 0;
   await expect(hearUser(input, context, { ...ledger, read: async () => { reads++; throw new Error("unavailable"); } })).rejects.toThrow("unavailable");
   expect(reads).toBe(1);
+});
+
+test("the merge card names a Claude answer after Codex quota, and calls it same-family only when the author is Claude", () => {
+  const switched = "claude-opus-5-6 (after Codex quota on gpt-6.1-sol)";
+  expect(quotaFallbackNote(["gpt-6.1-sol", undefined], "gpt-6.1-sol", "claude")).toBeUndefined();
+  expect(quotaFallbackNote([`gpt-6.1-sol, ${switched}`], "gpt-6.1-sol", "gpt")).toBe("review on Claude after Codex quota");
+  expect(quotaFallbackNote(["gpt-6.1-sol"], switched, "claude")).toBe("judge on Claude after Codex quota, same-family: the author is Claude too");
+  expect(quotaFallbackNote([switched], switched, undefined)).toBe("review and judge on Claude after Codex quota");
 });

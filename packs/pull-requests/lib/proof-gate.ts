@@ -20,12 +20,12 @@ import { isCommitSha, measureGrowth, type Growth } from "./proof-end-table.ts";
 import { autonomyOf } from "./proof-autonomy.ts";
 import { gatesOnCandidate, isCandidate } from "./proof-candidate.ts";
 import type { Modes } from "./mode.ts";
-import { heldNames, mergeCardLine, readTimeline } from "./proof-merge-card.ts";
+import { heldNames, mergeCardLine, readQuotaFallback, readTimeline } from "./proof-merge-card.ts";
 import { effectiveLevel, levelLine, levelValue } from "./review-level.ts";
 import { liveRunCoverage } from "./proof-mutation-sweep.ts";
 import { judge, readCriticalPaths, type JudgeInput } from "./proof-judge.ts";
 import { withRoundLock, type RoundLock } from "./proof-panel.ts";
-import { askModel, modelLabel, otherFamily, readRiskRubric, readRubric, reviewerRow, skillReferences } from "./proof-models.ts";
+import { askModelOrClaude, modelLabel, otherFamily, readRiskRubric, readRubric, reviewerRow, skillReferences } from "./proof-models.ts";
 
 export type GateContext = { home: string; cwd: string; env: Env; run: Run; now?: () => Date };
 export type JudgingContext = GateContext & { lock: () => Promise<RoundLock>; modes: Modes };
@@ -108,7 +108,8 @@ export async function finalGate(head: ProofIdentity, context: JudgingContext, { 
   if (gate.code !== 0) return gate.code === 3 ? { ...gate, pull, events } : gate;
   const seenGaps = Array.isArray(checked.decisions) ? checked.decisions.filter((decision) => decision.mark === "🤖" && decision.class === "proof-gap" && covers(decision, head)).map((decision) => decision.id) : [];
   const held = Array.isArray(checked.decisions) ? heldNames(gate.summary, checked.decisions) : [];
-  return { ...gate, seenGaps, pull: latest ?? pull, ...events ? { events } : {}, ...snapshot ? { judged: snapshot } : {}, cardOf: () => mergeCardLine({ ref: head, summary: gate.summary, body: pull.body, timeline: readTimeline(head, pull, run), held }, now?.() ?? new Date()) };
+  const fallback = await readQuotaFallback(home, head, gate.summary.judge.model);
+  return { ...gate, seenGaps, pull: latest ?? pull, ...events ? { events } : {}, ...snapshot ? { judged: snapshot } : {}, cardOf: () => mergeCardLine({ ref: head, summary: gate.summary, body: pull.body, timeline: readTimeline(head, pull, run), held, fallback }, now?.() ?? new Date()) };
 }
 
 export const previewDirectory = (home: string, head: ProofIdentity) => join(dirname(ledgerRoot(home)), "proof-preview", head.repository.toLowerCase(), String(head.pr));
@@ -275,7 +276,7 @@ async function judgeDiff(head: ProofIdentity, known: Omit<JudgeInput, "cwd" | "f
   const reader = gitCommitReader(run, () => baseRefs(head, run, initial));
   const testOnly = testOnlyRange(reader, from, known.commit);
   return judge({ ...known, cwd: topLevel(run) ?? cwd, from, diff: diffOf(from, known.commit, run), testOnly, reverts: revertsIn(reader, from, known.commit), template: pullRequestTemplate(from, run) }, {
-    ask: (request) => askModel("judge", row, request, env, reviewLimit(env)), model: modelLabel("judge", row, env),
+    ask: (request) => askModelOrClaude("judge", row, request, env, reviewLimit(env)), model: modelLabel("judge", row, env),
     directory, commit: known.commit, now: now?.() ?? new Date(), failLimit,
     serialize: async (step) => { await mkdir(directory, { recursive: true, mode: 0o700 }); return withRoundLock(directory, await lock(), step); },
   });
