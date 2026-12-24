@@ -273,7 +273,7 @@ export async function hearUser(input: Hearing, context: DecisionContext, ledger:
   if (!thread) throw new Error("The user's answer needs --thread with the id of the T3 thread where they gave it. A conductor may pass its own thread id");
   if (input.words !== undefined && input.message !== undefined) throw new Error("Pass --message or --words, not both");
   if (input.words !== undefined) await refuseInstructionQuote(context.home, input.words);
-  const answers = await (context.threadWords ?? t3ThreadWords(context.home))(thread);
+  const answers = await (context.threadWords ?? t3ThreadWords(context.home, false, commandT3))(thread);
   const refused = (error: Error) => input.words === undefined && input.message === undefined ? withAnswerIds(error, thread) : error;
   let tried: ThreadWord[];
   try { tried = candidates(answers, input, thread); } catch (error) { throw refused(error as Error); }
@@ -456,7 +456,7 @@ export async function heardInThread(thread: string, words: string, message: stri
   await refuseInstructionQuote(context.home, words);
   const text = quotes(words).join(" ");
   const date = quotedDate(words);
-  const answers = await (context.threadWords ?? t3ThreadWords(context.home))(thread);
+  const answers = await (context.threadWords ?? t3ThreadWords(context.home, false, commandT3))(thread);
   if (message !== undefined) {
     const named = answers.find((word) => word.id === message);
     if (!named || normalized(named.text) !== text || named.at.slice(0, 10) !== date) throw new Error(`Message ${message} of the user's in thread ${thread} does not say "${text}" on ${date}`);

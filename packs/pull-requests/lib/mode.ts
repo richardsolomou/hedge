@@ -84,7 +84,8 @@ export const t3Threads = (home: string, limits = hookT3, clock = realT3Clock): R
     const active = listOf(await client.getShell<{ threads: ShellThread[] }>(), "active");
     if (thread && whole(active, thread)) return active;
     return [...active, ...listOf(await client.call<{ threads: ShellThread[] }>("orchestration.getArchivedShellSnapshot", {}), "archived").filter((item) => typeof item?.id === "string")];
-  }, { home, ttl: "1m", ...steps }), clock);
+  // A revoke that fails leaves a session that T3 drops after its 1 minute ttl; it must not discard the threads already read.
+  }, { home, ttl: "1m", ...steps, revokeFailed: () => {} }), clock);
 
 export function lineage(threads: ShellThread[], thread: string): string[] {
   const chain: string[] = [];
