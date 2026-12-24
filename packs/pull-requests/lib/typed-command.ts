@@ -49,10 +49,10 @@ export const notTypedHere = (words: string, ask: string) => new Error(`"${words}
 /** A number in the agent's message. sure: it is shown and written as a PR, not only a number that could be one. */
 type Name = { repository?: string; repo?: string; pr: number; sure: boolean };
 
-// Marks in the rendered text: a PR link, a refusal, and text the user does not see until they act.
-const [linkStart, linkEnd, refuse, hide, show, less] = ["\u0001", "\u0002", "\u0003", "\u0004", "\u0005", "\u0006"];
+// Marks in the rendered text: a PR link, a refusal, text the user does not see until they act, and the edge of a block. A line break inside a block is no edge.
+const [linkStart, linkEnd, refuse, hide, show, less, edge] = ["\u0001", "\u0002", "\u0003", "\u0004", "\u0005", "\u0006", "\u0007"];
 const prUrl = new RegExp(`^https?://(?:www\\.)?github\\.com/(${slug})/(?:pull|issues)/(\\d+)(?![\\w])`, "i");
-const line = (text: string) => `\n${text}\n`;
+const line = (text: string) => `${edge}${text}${edge}`;
 const shield = (text: string) => text.replaceAll("<", less!);
 
 function shownLink(label: string, { href }: { href: string }) {
@@ -79,7 +79,7 @@ export function numbersIn(message: string): { whole: Name[]; last: Name[] } | un
   if (/[\u0000-\u0008]|\[\^[^\]]+\]/.test(message)) return undefined;
   const text = Bun.markdown.render(message, {
     link: shownLink, image: (alt) => `${hide} ${alt} ${show}`, codespan: shield, code: (code) => line(shield(code)),
-    paragraph: (text) => line(text.replaceAll("\n", " ")), heading: line, listItem: line, tr: line, td: (cell) => ` ${cell} `, th: (cell) => ` ${cell} `, html: line,
+    paragraph: line, heading: line, listItem: line, tr: line, td: (cell) => ` ${cell} `, th: (cell) => ` ${cell} `, html: line,
   }).replace(/<(\/?)([a-z][\w-]*)([^>]*)>/gi, shownTag);
   if (/<[!?]/.test(text) || text.includes(refuse!)) return undefined;
   const lines = [{ shown: "", hidden: "" }];
@@ -87,7 +87,7 @@ export function numbersIn(message: string): { whole: Name[]; last: Name[] } | un
   for (const char of text) {
     if (char === hide || char === show) depth += char === hide ? 1 : -1;
     if (depth < 0) return undefined;
-    if (char === "\n") lines.push({ shown: "", hidden: "" });
+    if (char === edge) lines.push({ shown: "", hidden: "" });
     else lines.at(-1)![depth ? "hidden" : "shown"] += char;
   }
   if (depth) return undefined;

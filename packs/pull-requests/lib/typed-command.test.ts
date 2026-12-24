@@ -148,7 +148,11 @@ test("a singular command falls back to the last line when it names one of the op
   expect(await means(`${both}\n\nSay "ship it" to merge #42.\n`)).toBe(ref);
   expect(await means(`${both}\n\nSay "ship it" for #42 or 43.`)).toBe("refused");
   expect(await means(`${both}\n\nWaiting on CI.`)).toBe("refused");
-  expect(await means(`Two PRs.\n\nMerge ${ref} first, not\n#43.`)).toBe("refused");
+  for (const [first, next] of [["", ""], ["- ", "  "], ["1. ", "   "], ["- [ ] ", "  "], ["> ", "> "], ["- Order:\n  - ", "    "], ["**", ""]]) {
+    const wrapped = `Two PRs.\n\n${first}Merge ${ref} first, not\n${next}#43.${first === "**" ? "**" : ""}`;
+    expect([wrapped, await means(wrapped)]).toEqual([wrapped, "refused"]);
+  }
+  expect(await means(`Two PRs, ${ref} and #43.\n\n- Wait.\n- Merge ${ref}.`)).toBe(ref);
   expect(await means(`${both}\n\n#42 waits.`, { "#42": { closedAt: at(2) } })).toBe("example/product#43");
   expect(await means(both, {}, "all")).toBe(`${ref} example/product#43`);
   expect(await means(both, {}, "both")).toBe(`${ref} example/product#43`);
