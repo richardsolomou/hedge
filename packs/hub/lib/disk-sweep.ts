@@ -16,10 +16,10 @@ const alertInodeShare = 0.05;
 const usage = "Usage: hedge disk-sweep [--dry-run] [--floor <gigabytes>] [--alert-floor <gigabytes>]";
 
 type Trim = { path: string; limitBytes: number; keepBytes: number };
-/** A read-only command whose output must match before the cleaner runs, and why. */
-type Guard = { argv: string[]; match: RegExp; why: string };
-/** A read-only command that shows, in a dry run, what the cleaner would remove. */
-type Preview = { argv: string[]; match?: RegExp };
+/** A read-only check of the engine at `place`, whose answer must match before the cleaner runs. */
+type Guard = { argv: string[]; match: RegExp; expected: string; place: string; timeoutMs: number };
+/** A read-only command that shows, in a dry run, what the cleaner would remove, and a caveat when it may overstate. */
+type Preview = { argv: string[]; match?: RegExp; note?: string };
 
 export type Cleaner = { name: string; tool: string; argv: string[]; guard?: Guard; preview?: Preview } | { name: string; trim: Trim };
 
@@ -47,17 +47,27 @@ export function sweepCleaners(home: string, env: Env): Cleaner[] {
   ];
 }
 
-// Podman answers to `docker` too, and there `builder prune --all` removes tagged images. Only an engine
-// that names itself as Docker is pruned; an error, an empty answer or any other name skips the prune.
+// Every docker command names this machine's socket, so DOCKER_HOST or a docker context can't send a prune to
+// another machine, and an engine without that socket is skipped. The builder commands name the default builder,
+// so BUILDX_BUILDER can't pick a remote one. Podman answers to `docker` too, and there `builder prune --all`
+// removes tagged images, so only an engine that names itself as Docker is pruned; any other answer skips.
+const dockerSocket = "unix:///var/run/docker.sock";
+const docker = (...args: string[]) => ["docker", "--host", dockerSocket, ...args];
 const dockerEngine: Guard = {
-  argv: ["docker", "version", "--format", "{{.Server.Platform.Name}}"],
+  argv: docker("version", "--format", "{{.Server.Platform.Name}}"),
   match: /^Docker (Engine|Desktop)\b/,
-  why: "the docker command does not name its engine as Docker, and on Podman this prune removes tagged images",
+  expected: "Docker Engine or Docker Desktop",
+  place: dockerSocket,
+  timeoutMs: 30_000,
 };
 
 const dockerCleaners: Cleaner[] = [
-  { name: "docker builder prune", tool: "docker", argv: ["docker", "builder", "prune", "--all", "--force"], guard: dockerEngine, preview: { argv: ["docker", "builder", "du"], match: /^Reclaimable:/ } },
-  { name: "docker image prune", tool: "docker", argv: ["docker", "image", "prune", "--force"], guard: dockerEngine, preview: { argv: ["docker", "image", "ls", "--filter", "dangling=true", "--format", "{{.ID}} {{.Size}}"] } },
+  { name: "docker builder prune", tool: "docker", argv: docker("builder", "prune", "--builder", "default", "--all", "--force"), guard: dockerEngine, preview: { argv: docker("builder", "du", "--builder", "default"), match: /^Reclaimable:/ } },
+  {
+    // An untagged image built in the last day may still be started by its ID.
+    name: "docker image prune", tool: "docker", argv: docker("image", "prune", "--force", "--filter", "until=24h"), guard: dockerEngine,
+    preview: { argv: docker("image", "ls", "--filter", "dangling=true", "--format", "{{.ID}} {{.Size}}"), note: "every dangling image; the prune keeps those created in the last 24 hours, so this may overstate" },
+  },
 ];
 
 /** hub.diskSweepDocker, off when it is unset or not a boolean. */
@@ -74,13 +84,15 @@ export async function diskSweep(options: DiskSweepOptions): Promise<number> {
   const roomy = () => options.free() >= options.floorGigabytes * gigabyte && options.inodes() >= inodeFloorShare;
   const floors = `the ${options.floorGigabytes}G and ${inodeFloorShare * 100}% inode floors`;
   options.log(`Sweep${options.dryRun ? " (dry run)" : ""}: ${shownFree()}, floor ${options.floorGigabytes}G.`);
+  const checked = new Map<Guard, Promise<string | undefined>>();
+  const check = (guard: Guard) => checked.get(guard) ?? checked.set(guard, guardBlocks(guard, options)).get(guard)!;
   for (const cleaner of options.cleaners) {
     if ("tool" in cleaner && !options.installed(cleaner.tool)) { options.log(`Skipped ${cleaner.name}: ${cleaner.tool} is not installed.`); continue; }
     if (!options.dryRun && roomy()) {
       options.log(`${shownFree()}, above ${floors}, so the sweep stops.`);
       return 0;
     }
-    const blocked = "guard" in cleaner && cleaner.guard ? await guardBlocks(cleaner.guard, options) : undefined;
+    const blocked = "guard" in cleaner && cleaner.guard ? await check(cleaner.guard) : undefined;
     if (blocked) { options.log(`Skipped ${cleaner.name}: ${blocked}.`); continue; }
     if (options.dryRun) { options.log(await dryRunLine(cleaner, options)); continue; }
     options.log(`${await runCleaner(cleaner, options)} ${shownFree()}.`);
@@ -104,23 +116,26 @@ export async function diskSweep(options: DiskSweepOptions): Promise<number> {
 /** Why the guard holds the cleaner back, or undefined when its check passed. Any failure holds it back. */
 async function guardBlocks(guard: Guard, options: DiskSweepOptions): Promise<string | undefined> {
   try {
-    const ran = await options.run(guard.argv, cleanerMinutes * minute);
+    const ran = await options.run(guard.argv, guard.timeoutMs);
     const answer = ran.stdout.trim();
-    if (ran.code === 0 && guard.match.test(answer)) return undefined;
-    return `${guard.why} (${guard.argv.join(" ")} ${ran.code === 0 ? `printed ${JSON.stringify(answer)}` : `failed with exit ${ran.code}`})`;
+    if (ran.code === 124) return `the engine at ${guard.place} did not answer within ${guard.timeoutMs / 1000} seconds`;
+    if (ran.code !== 0) return `the engine check at ${guard.place} failed with exit ${ran.code}: ${lastLine(ran.stderr) || lastLine(ran.stdout) || "it printed nothing"}`;
+    if (!answer) return `the engine at ${guard.place} gave no name`;
+    if (!guard.match.test(answer)) return `the engine at ${guard.place} names itself ${JSON.stringify(answer)}, not ${guard.expected}`;
+    return undefined;
   } catch (error) {
-    return `${guard.why} (${guard.argv.join(" ")} failed: ${errorText(error)})`;
+    return `the engine check could not run: ${errorText(error)}`;
   }
 }
 
 async function dryRunLine(cleaner: Cleaner, options: DiskSweepOptions): Promise<string> {
   if (!("preview" in cleaner) || !cleaner.preview) return `Would run ${cleaner.name}.`;
-  const { argv, match } = cleaner.preview;
+  const { argv, match, note } = cleaner.preview;
   try {
     const ran = await options.run(argv, cleanerMinutes * minute);
     if (ran.code !== 0) return `Would run ${cleaner.name}; ${argv.join(" ")} failed with exit ${ran.code}: ${lastLine(ran.stderr) || "it printed nothing"}.`;
     const lines = ran.stdout.split("\n").filter((line) => line.trim() && (!match || match.test(line)));
-    return `Would run ${cleaner.name}: ${lines.length ? lines.join("; ") : "nothing to remove."}`;
+    return `Would run ${cleaner.name}: ${lines.length ? `${lines.join("; ")}${note ? ` (${note})` : ""}` : "nothing to remove."}`;
   } catch (error) {
     return `Would run ${cleaner.name}; ${argv.join(" ")} failed: ${errorText(error)}.`;
   }
