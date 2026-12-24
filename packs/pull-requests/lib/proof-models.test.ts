@@ -206,3 +206,9 @@ test("with no Claude review row, the quota failure stays and says so", async () 
   });
   expect(calls()).toBe("codex\n");
 }));
+
+test("a Claude row that hits its own quota never switches: only Codex rows do", async () => withFakeClis(async (root, env, calls) => {
+  const answer = await askModelOrClaude("reviewer", claudeRow, { prompt: "Review it", cwd: root }, { ...env, FAKE_CLAUDE_ERROR: usageLimit }, 10_000);
+  expect(answer).toEqual({ ok: false, model: "claude-model", cause: `exit 1: ${usageLimit} (after a retry)` });
+  expect(calls()).toBe("claude\nclaude\n");
+}));
