@@ -99,7 +99,7 @@ test("a mode switch is the whole message in the listed forms, and nothing else",
 test("a merge command is the whole message in the listed forms, and nothing else", () => {
   const pr = { repository: "example/product", pr: 42 };
   const reads = (text: string, merge: TypedMerge | undefined) => expect([text, typedMerge(text) ?? null]).toEqual([text, merge ?? null]);
-  for (const text of ["merge", "Merge it.", "ship it", "please merge", "ship it please", "merge when happy", "Ship it when rdy", "merge, once green", "ship it when done.", "merge if ur happy", "ship it if you're happy with it", "ok merge", "lgtm, ship it", "looks good ship it", "yes and ship it", "yeah, great, merge when ready"]) reads(text, { prs: [] });
+  for (const text of ["merge", "Merge it.", "ship it", "please merge", "ship it please", "merge when happy", "ship when happy", "Ship it when rdy", "merge, once green", "ship it when done.", "merge if ur happy", "ship it if you're happy with it", "ok merge", "lgtm, ship it", "looks good ship it", "yes and ship it", "yeah, great, merge when ready"]) reads(text, { prs: [] });
   for (const text of ["ship em", "Ship them", "merge all", "ok ship em when green"]) reads(text, { prs: [], many: "all" });
   for (const text of ["merge both", "ship both when happy"]) reads(text, { prs: [], many: "both" });
   for (const text of [`merge ${ref}`, `ship ${ref}.`, `merge ${url}`, `please merge ${url}.`, `merge [${ref}](${url})`, `ok, merge ${ref} when green`]) reads(text, { prs: [pr] });
@@ -107,7 +107,7 @@ test("a merge command is the whole message in the listed forms, and nothing else
   for (const text of [`merge #12, ${ref}, and #13`, `merge 12 and ${url} 13`, `merge #12,[${ref}](${url}),#13.`]) reads(text, { prs: [{ pr: 12 }, pr, { pr: 13 }] });
   for (const text of [
     "merge?", "merge #12?", "don't merge", "do not merge #12", "ok don't merge", "merge #12 not #13", "merge #12 but wait for CI", "merge when Robin approves", "ship it if the tests pass", "ship it when done with #13", '"merge #12"', "`merge #12`", "> merge #12", "merge main", "merge product#12", "merge #012", "nah just ship them", "nah, merge",
-    "ship", "ship when happy", "yes", "ok", "lgtm", "looks good", "when happy", "go ahead", "merge what's ready", "gh pr merge 12", `${url}`, ref, `merge [example/product#13](${url})`, `merge [other/product#42](${url})`, `merge ${url}/files`, "merge https://example.com/example/product/pull/42", "merge #12 or #13", "merge it?\nno", "merged", "fix all issues, merge when happy", "should we merge", "merge 2 PRs",
+    "ship", "ship please", "yes", "ok", "lgtm", "looks good", "when happy", "go ahead", "merge what's ready", "gh pr merge 12", `${url}`, ref, `merge [example/product#13](${url})`, `merge [other/product#42](${url})`, `merge ${url}/files`, "merge https://example.com/example/product/pull/42", "merge #12 or #13", "merge it?\nno", "merged", "fix all issues, merge when happy", "should we merge", "merge 2 PRs",
   ]) reads(text, undefined);
 });
 

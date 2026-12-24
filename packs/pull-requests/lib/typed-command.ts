@@ -26,8 +26,10 @@ const mergeList = new RegExp(`^(?:merge|ship) (${onePr}(?:(?:, and |, ?| and | )
 
 /** What a message merges when a merge command is all it says. */
 export function typedMerge(text: string): TypedMerge | undefined {
-  const said = command(text).replace(ending, "");
-  const loose = /^(?:merge|(?:merge|ship) (it|them|em|both|all))$/.exec(said);
+  const whole = command(text);
+  const said = whole.replace(ending, "");
+  // "ship" alone is no command, but "ship when happy" is.
+  const loose = /^(?:merge|(?:merge|ship) (it|them|em|both|all))$/.exec(said === "ship" && said !== whole ? "ship it" : said);
   if (loose) return { prs: [], ...loose[1] === "both" ? { many: "both" } : loose[1] && loose[1] !== "it" ? { many: "all" } : {} };
   const list = mergeList.exec(said)?.[1];
   if (list === undefined) return undefined;
