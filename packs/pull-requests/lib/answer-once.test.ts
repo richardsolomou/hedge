@@ -76,20 +76,18 @@ test("the merge card counts with the PR as a Markdown link or its URL, and a car
   expect(await merges()).toBe(true);
 });
 
-test("a typed yes never counts as the merge word, and a typed Merge counts only right after the merge question", async () => {
+test("a typed Merge or yes never counts as the merge word, even right after the merge question", async () => {
   const { pr, head } = await gated();
   const question = `Merge ${link} at ${head}?`;
-  pr.say("Merge", `${question}\nCI is green.`);
-  await expect(recordMerge(pr, "--words", `2026-10-25 "Merge"`)).rejects.toThrow("comes right after no question of Hedge's");
-  pr.say("yes", question);
-  await expect(recordMerge(pr, "--words", `2026-10-25 "yes"`)).rejects.toThrow(`The user typed "yes", not "Merge" or "Keep it open"`);
-  expect(await hooks(pr, head).merges()).toBe(false);
   pr.say("Merge", question);
-  await recordMerge(pr, "--words", `2026-10-25 "Merge"`);
-  expect(await hooks(pr, head).merges()).toBe(true);
+  await expect(recordMerge(pr, "--words", `2026-10-25 "Merge"`)).rejects.toThrow("is a message the user typed");
+  pr.say("yes", `CI is green.\n${question}`);
+  await expect(recordMerge(pr, "--words", `2026-10-25 "yes"`)).rejects.toThrow("is a message the user typed");
+  await expect(recordMerge(pr)).rejects.toThrow("No answer of the user's to a question tool");
+  expect(await hooks(pr, head).merges()).toBe(false);
 });
 
-test("the level card counts with a Markdown link, not with context in its question, and a typed level only right after the level question", async () => {
+test("the level card counts with a Markdown link, not with context in its question, and a typed level never counts", async () => {
   const pr = await checkout();
   inMode(pr, "supervised");
   pr.pullRequestState({ body: graded("non-critical", "low") });
@@ -99,14 +97,8 @@ test("the level card counts with a Markdown link, not with context in its questi
   await expect(pr.hedge("level", "set", "medium", "--message", "request-1:0")).rejects.toThrow("not the level card");
   pr.choose("medium", `What review level should ${link} get?`);
   expect((await pr.hedge("level", "set", "medium", "--message", "request-2:0")).output).toContain("Review level: medium (set by 👤");
-  pr.say("high", `Which review level does ${link} get? It touches the merge gate.`, "message-2");
-  await expect(pr.hedge("level", "set", "high", "--message", "message-2")).rejects.toThrow("not the level card");
-  pr.say("high", `It touches the merge gate.\nWhich review level does ${ref} get?`, "message-3");
-  await expect(pr.hedge("level", "set", "high", "--message", "message-3")).rejects.toThrow("not the level card");
-  pr.say("high", `Which review level does ${link} get?`, "message-4");
-  await expect(pr.hedge("level", "set", "high", "--message", "message-4")).rejects.toThrow(`A typed level counts only right after your message that is "Which review level does ${ref} get?" alone`);
-  pr.say("High.", `Which review level does ${ref} get?`, "message-5");
-  expect((await pr.hedge("level", "set", "high", "--message", "message-5")).output).toContain("Review level: high (set by 👤");
+  pr.say("high", `Which review level does ${link} get?`, "message-2");
+  await expect(pr.hedge("level", "set", "high", "--message", "message-2")).rejects.toThrow("is a message the user typed");
 });
 
 function printedCard(output: string) {
@@ -210,20 +202,19 @@ test("a changed reason while the card is open needs a new answer", async () => {
   expect((await pr.hedge("gate")).code).toBe(0);
 });
 
-test("the help of hedge decision, review and gate says when a typed message counts, and names the card with the gaps", async () => {
+test("the help of hedge decision, review and gate says a typed message never counts, and names the card with the gaps", async () => {
   const pr = await checkout();
   const help = async (run: Promise<{ output: string }>) => (await run).output.replace(/\s+/g, " ");
   const decision = await help(pr.decide("--help"));
-  expect(decision).toContain("A message the user typed in the T3 app counts only for a merge card, an accepted proof gap, a review round (hedge proof review --help) and a review level, and only when it starts a turn right after your message that is Hedge's question alone: one line, word for word as Hedge printed it, without raw HTML or a footnote. Send any context first, with send_to_user or an earlier message");
-  expect(decision).toContain(`"Accept the gap" or "yes" for the question hedge proof gap printed, "Accept the <kind> gap? <owner/repo>#<n>: <reason>", word for word with the gap's current reason`);
+  expect(decision).toContain("Only answers to a question tool in the T3 app count; a typed message does not.");
   expect(decision).toContain("(#n, repo#n, owner/repo#n, a Markdown link or its URL)");
   expect(decision).toContain("records --condition '<full head sha>: merge card' itself when you leave it out");
   expect(decision).toContain(`When hedge proof gate prints "merge question with the gaps", its card ends with "It accepts the <kind> (<record>) gap."`);
-  expect(await help(pr.hedge("review", "--help"))).toContain(`only in a message that started a turn after the PR's last finished round, and only for the repository of this checkout. In mode supervised only, "yes" or "run one more round" typed right after your message`);
+  expect(await help(pr.hedge("review", "--help"))).toContain(`Only their choice of "Run one more round" there counts`);
   const gate = await help(pr.hedge("gate", "--help"));
   expect(gate).toContain(`"merge question with the gaps (thread <id>): Merge <PR> at <head>? It accepts the <kind> (<record>) gap."`);
   expect(gate).toContain(`"merge question (thread <id>): ...", is a question the merge-card hook takes for its card`);
-  expect(gate).toContain("or your own 🤖 decision in mode auto or full. A refusal never accepts it, and a typed message only as hedge decision --help says.");
+  expect(gate).toContain("or your own 🤖 decision in mode auto or full. A refusal or a typed message never accepts it.");
 });
 
 test("the recorder refuses a card with the gaps that names a kind twice or a kind Hedge does not know", async () => {

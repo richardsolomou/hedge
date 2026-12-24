@@ -4,7 +4,7 @@ import { basename, isAbsolute, join, resolve } from "node:path";
 import { fold, keepOpenChoice, latestHold, mergeCardChoice, overrideChoice, gateOverride, parseEvents, type DecisionState, type Env, type LedgerEvent } from "../../pull-requests/lib/decision-ledger.ts";
 import { decisionLedger } from "../../pull-requests/lib/decision-store.ts";
 import { roundQuestion, type GateResult } from "../../pull-requests/lib/proof.ts";
-import { NoMode, t3Threads, type Mode, type ReadThreads } from "../../pull-requests/lib/mode.ts";
+import { NoMode, t3Threads, type Mode, type ReadThreads, type T3Clock } from "../../pull-requests/lib/mode.ts";
 import { normalized, t3ThreadWords } from "../../pull-requests/lib/proof-answers.ts";
 import { answeredCap } from "../../base/lib/t3/index.ts";
 import { isRoundCardFor, namedPrs, onePr } from "../../pull-requests/lib/pr-card.ts";
@@ -648,7 +648,8 @@ export async function roundCardRisk(asks: CardAsk[], io: GateIO, person: string,
   return await Promise.race([checked, deadline.then(() => unchecked)]);
 }
 
-export const cardDeadline = () => after(8_000);
+const cardDeadlineMs = 8_000;
+export const cardDeadline = () => after(cardDeadlineMs);
 
 export async function mergeCardRisk(asks: CardAsk[], given: GateIO, exempt: string[], person: string, deadline: Promise<void> = cardDeadline(), off?: string): Promise<CardCheck> {
   let events: Promise<LedgerEvent[]> | undefined;
@@ -703,7 +704,9 @@ export async function sharedEvents(home: string, env: Env): Promise<LedgerEvent[
   return parseEvents(shared.join("\n"));
 }
 
-export function realGateIO(home: string, env: Env, threads: ReadThreads = t3Threads(home), ledger: () => Promise<LedgerEvent[]> = () => decisionLedger(home, env).read()): GateIO {
+export function realGateIO(home: string, env: Env, threads: ReadThreads = t3Threads(home), ledger: () => Promise<LedgerEvent[]> = () => decisionLedger(home, env).read(), clock?: T3Clock): GateIO {
   const thread = env.T3CODE_THREAD_ID;
-  return { ...githubGateIO(env, threads, githubApi(env), ledger, home), words: async () => thread ? t3ThreadWords(home, true)(thread) : [] };
+  // The review-round card reads the words inside its own deadline: one try that may use all of it.
+  const oneTry = { callMs: cardDeadlineMs, budgetMs: cardDeadlineMs };
+  return { ...githubGateIO(env, threads, githubApi(env), ledger, home), words: async () => thread ? t3ThreadWords(home, true, oneTry, clock)(thread) : [] };
 }

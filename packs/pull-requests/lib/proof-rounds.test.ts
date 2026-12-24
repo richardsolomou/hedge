@@ -429,7 +429,7 @@ test("--thread reads the user's words from the T3 thread through the local T3 se
     pr.reader.words = undefined;
     const accept = (words: string, thread = "thread-9") => pr.decide("record", "--mark", "👤", "--class", "proof-gap", "--kind", "prod-shape", "--pr", "example/product#42", "--words", `2026-10-24 "${words}"`, "--thread", thread);
 
-    await expect(pr.hedge("review-start", "--scope", "full", "--override", `2026-10-24 "Run one more round"`, "--thread", "thread-9")).rejects.toThrow("so a typed reply there does not count");
+    await expect(pr.hedge("review-start", "--scope", "full", "--override", `2026-10-24 "Run one more round"`, "--thread", "thread-9")).rejects.toThrow("is a message the user typed");
     await pr.hedge("gap", "--kind", "prod-shape", "--reason", "No sandbox");
     await expect(accept("Accept the gap")).rejects.toThrow("is not in a message of the user's in thread thread-9");
     await expect(accept("Keep the gap open")).rejects.toThrow(`The user chose "Keep the gap open", which does not accept the gap`);
@@ -496,7 +496,7 @@ test("a gap counts as accepted only when the user chose Accept the gap in the qu
   expect(recorded.output).toContain(`Question: "Accept the prod-shape gap? example/product#42: No sandbox" Options: "Accept the gap", "Keep the gap open". When they choose "Accept the gap", run hedge decision record --mark 👤 --class proof-gap --kind prod-shape --pr example/product#42`);
   const accept = (...words: string[]) => pr.decide("record", "--mark", "👤", "--class", "proof-gap", "--kind", "prod-shape", "--pr", "example/product#42", ...words);
 
-  pr.say("Accept the gap", "No sandbox.\nAccept the prod-shape gap? example/product#42");
+  pr.say("Accept the gap", "Accept the prod-shape gap? example/product#42: No sandbox");
   await expect(accept()).rejects.toThrow("No answer of the user's to a question tool in thread thread-1 names example/product#42");
   await expect(accept("--words", `2026-10-25 "Accept the gap"`)).rejects.toThrow("is a message the user typed");
   pr.chooseGap("prod-shape", "No sandbox", "Keep the gap open");

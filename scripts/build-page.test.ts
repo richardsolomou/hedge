@@ -405,7 +405,7 @@ describe("the site build", () => {
     const memory = shown("packs/memory/index.html");
     expect(memory[0]).toBe("Settings 7 settings: 1 set automatically during setup, 1 needed to turn on a workflow, 5 optional");
     expect(memory[2].find(([key]) => key === "memory.repo")).toEqual(["memory.repo", "Default: from your context repo | Set automatically during setup"]);
-    expect(shown("packs/pull-requests/index.html")[0]).toBe("Settings 18 settings: 3 required across optional workflows, 15 optional");
+    expect(shown("packs/pull-requests/index.html")[0]).toBe("Settings 19 settings: 3 required across optional workflows, 16 optional");
     const htmlTitle = await buildSite({
       ...withLessons(),
       audience: "posthog",

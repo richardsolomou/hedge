@@ -1,15 +1,16 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { ShellThread } from "../../base/lib/t3/index.ts";
+import { t3CliRunner, type RunT3Cli, type ShellThread, type T3Server } from "../../base/lib/t3/index.ts";
 import { readThreadWords } from "../../../src/integrations/t3/index.ts";
 import { startT3Stub, writeT3EventStore } from "../../../src/integrations/t3/testing.ts";
 import { gitEnv, tempDirs } from "../../../src/testing/git.ts";
 import { ledgerPath, localLedger, type Env, type LedgerEvent, type ModeGrant } from "./decision-ledger.ts";
 import { modeCommand, type ModeContext } from "./mode-cli.ts";
-import { chainOf, commandModes, grantedBy, grantOf, lineage, modeQuestion, startedFromSlack, t3Threads, threadMode } from "./mode.ts";
+import { chainOf, commandModes, commandT3, grantedBy, grantOf, hookT3, lineage, modeQuestion, realT3Clock, retryT3Timeout, startedFromSlack, t3Threads, threadMode, type T3Clock } from "./mode.ts";
 import { slackThreadId, recordSlackStart } from "../../base/lib/slack-started.ts";
-import type { ThreadWord } from "./proof-answers.ts";
+import { t3ThreadWords, type ThreadWord } from "./proof-answers.ts";
+import { realGateIO } from "../../guards/lib/merge-gate.ts";
 import { cleanFixtures, profileRemote } from "./proof-testing.ts";
 
 const disclosure = "Full merges pull requests in every repository this scope covers on its own, also where a repository wants your approval for each one.";
@@ -624,5 +625,197 @@ describe("hedge mode", () => {
     const run = grantStrict({ ...context([], threads, printed), repository: () => "own/tools" });
     await modeCommand(["show", "--thread", "side-fix", "--repo", "own/strict"], run);
     expect(printed.at(-1)).toStartWith(strictAuto);
+  });
+});
+
+describe("a slow T3 answer", () => {
+  const stubHome = (stub: { home: string }) => {
+    const home = temp.make("t3-home-");
+    mkdirSync(join(home, ".t3/userdata"), { recursive: true });
+    copyFileSync(join(stub.home, ".t3/userdata/server-runtime.json"), join(home, ".t3/userdata/server-runtime.json"));
+    return home;
+  };
+  // A T3 CLI that hangs on the calls `hangs` picks, until the limit Hedge gave it, and runs the stub's CLI otherwise.
+  const slowCli = (hangs: (call: number) => boolean) => {
+    const calls: { argv: string; ms: number }[] = [];
+    let at = 0;
+    const clock: T3Clock = {
+      now: () => at,
+      cli: (ms): RunT3Cli => (server, argv) => {
+        calls.push({ argv: argv.slice(0, 3).join(" "), ms });
+        if (!hangs(calls.length)) return t3CliRunner({ timeoutMs: ms })(server, argv);
+        at += ms;
+        return { status: null, stdout: "", error: `timed out after ${ms} ms` };
+      },
+      timer: realT3Clock.timer,
+    };
+    return { clock, calls };
+  };
+  const threads = { projects: [], threads: [thread("lane", "conductor"), thread("conductor")] };
+
+  test("a command's slow first answer succeeds on the retry, and each CLI call waits 10 seconds", async () => {
+    const stub = await startT3Stub({ shell: threads });
+    try {
+      const { clock, calls } = slowCli((call) => call === 1);
+      expect(await chainOf("lane", t3Threads(stubHome(stub), commandT3, clock))).toEqual(["lane", "conductor"]);
+      expect(calls).toEqual([{ argv: "auth session issue", ms: 10_000 }, { argv: "auth session issue", ms: 10_000 }, { argv: "auth session revoke", ms: 10_000 }]);
+    } finally { await stub.stop(); }
+  });
+
+  test("two timeouts still give no mode", async () => {
+    const stub = await startT3Stub({ shell: threads });
+    try {
+      for (const limits of [commandT3, hookT3]) {
+        const { clock, calls } = slowCli(() => true);
+        await expect(chainOf("lane", t3Threads(stubHome(stub), limits, clock))).rejects.toThrow(`No mode: the T3 lineage of thread lane could not be read (T3 auth session issue failed: timed out after ${limits.cliMs ?? limits.callMs} ms)`);
+        expect(calls.map(({ argv }) => argv)).toEqual(["auth session issue", "auth session issue"]);
+      }
+    } finally { await stub.stop(); }
+  });
+
+  test("a refusal that is no timeout does not retry", async () => {
+    const down = await startT3Stub({ shell: { projects: [], threads: [thread("lane", "conductor")] }, archived: false as never });
+    try {
+      const { clock, calls } = slowCli(() => false);
+      await expect(chainOf("lane", t3Threads(stubHome(down), commandT3, clock))).rejects.toThrow("No mode: the T3 lineage of thread lane could not be read (T3 RPC request failed)");
+      expect(calls.map(({ argv }) => argv)).toEqual(["auth session issue", "auth session revoke"]);
+    } finally { await down.stop(); }
+    let tries = 0;
+    const refused = new Error("T3 RPC request failed; T3 auth session revoke failed: shell-session timed out after 3000 ms");
+    await expect(retryT3Timeout(commandT3, async () => { tries += 1; throw refused; })).rejects.toBe(refused);
+    expect(tries).toBe(1);
+  });
+
+  test("only a T3 timeout retries, whichever step timed out", async () => {
+    const kinds: [string, number][] = [
+      ["T3 auth session issue failed: timed out after 10000 ms", 2],
+      ["T3 did not answer orchestration.getArchivedShellSnapshot within 10000 ms", 2],
+      ["T3 did not answer at http://127.0.0.1:1: no answer to /api/orchestration/shell within 10000 ms", 2],
+      ["T3 auth session revoke failed: shell-session timed out after 10000 ms", 2],
+      ["T3 gave no list of active threads; T3 auth session revoke failed: shell-session timed out after 10000 ms", 1],
+      ["T3 did not answer at http://127.0.0.1:1 within 10000 ms", 2],
+      ["T3 did not answer at http://127.0.0.1:1", 1],
+      ["T3 did not answer at http://127.0.0.1:1: Unable to connect", 1],
+      ["T3 auth session issue failed: exit 1: not signed in", 1],
+      ["T3 auth session issue failed: Hedge's 10000 ms for this T3 read ran out", 1],
+    ];
+    for (const [message, expected] of kinds) {
+      let tries = 0;
+      await expect(retryT3Timeout(commandT3, async () => { tries += 1; throw new Error(message); })).rejects.toThrow(message);
+      expect([message, tries]).toEqual([message, expected]);
+    }
+  });
+
+  // A T3 whose CLI calls and HTTP or socket steps take the time `took` gives them, and time out past the limit Hedge gave them.
+  const timedT3 = (took: (what: string) => number) => {
+    const calls: { argv: string; ms: number }[] = [];
+    let at = 0;
+    const clock: T3Clock = {
+      now: () => at,
+      cli: (ms): RunT3Cli => (server, argv) => {
+        calls.push({ argv: argv.slice(0, 3).join(" "), ms });
+        const spent = took(argv.slice(0, 3).join(" "));
+        at += Math.min(spent, ms);
+        return spent < ms ? t3CliRunner({ timeoutMs: ms })(server, argv) : { status: null, stdout: "", error: `timed out after ${ms} ms` };
+      },
+      timer: (what, ms, expire) => {
+        const spent = took(what);
+        at += Math.min(spent, ms);
+        if (spent >= ms) expire();
+        return () => {};
+      },
+    };
+    return { clock, calls, at: () => at };
+  };
+
+  test("a revoke that fails keeps the threads a hook already read", async () => {
+    const stub = await startT3Stub({ shell: { projects: [], threads: [thread("lane", "conductor")] }, archived: { projects: [], threads: [thread("conductor")] } });
+    try {
+      const slow = timedT3((what) => what.startsWith("auth session") ? 2_850 : what.startsWith("connecting") ? 0 : 2_400);
+      expect(await chainOf("lane", t3Threads(stubHome(stub), hookT3, slow.clock))).toEqual(["lane", "conductor"]);
+      expect(slow.calls.at(-1)).toEqual({ argv: "auth session revoke", ms: 2_350 });
+      expect(slow.at()).toBe(hookT3.budgetMs);
+    } finally { await stub.stop(); }
+  });
+
+  test("a socket connect that times out retries, and a refused one does not", async () => {
+    const stub = await startT3Stub({ shell: { projects: [], threads: [thread("lane", "conductor")] }, archived: { projects: [], threads: [thread("conductor")] } });
+    try {
+      let connects = 0;
+      const slow = timedT3((what) => what.startsWith("connecting") && ++connects === 1 ? Number.POSITIVE_INFINITY : 0);
+      expect(await chainOf("lane", t3Threads(stubHome(stub), commandT3, slow.clock))).toEqual(["lane", "conductor"]);
+      expect(slow.calls.map(({ argv }) => argv)).toEqual(["auth session issue", "auth session revoke", "auth session issue", "auth session revoke"]);
+    } finally { await stub.stop(); }
+  });
+
+  test("a command's read of a thread's words retries a timeout, with 10 seconds per CLI call", async () => {
+    const typed = { item: { id: "m1", type: "user_message", createdBy: "user", creationSource: "web", messageId: "m1", text: "Run it", startedAt: "2026-12-24T07:00:00Z", updatedAt: "2026-12-24T07:00:00Z" } };
+    const stub = await startT3Stub({ shell: { projects: [], threads: [{ id: "lane", title: "Lane", projectId: "p", status: "idle" }] }, turnItems: { lane: [typed as never] } });
+    try {
+      const { clock, calls } = slowCli((call) => call === 1);
+      expect((await t3ThreadWords(stubHome(stub), false, commandT3, clock)("lane")).map((word) => word.text)).toEqual(["Run it"]);
+      expect(calls).toEqual([{ argv: "auth session issue", ms: 10_000 }, { argv: "auth session issue", ms: 10_000 }, { argv: "auth session revoke", ms: 10_000 }]);
+    } finally { await stub.stop(); }
+  });
+
+  const typedWord = { item: { id: "m1", type: "user_message", createdBy: "user", creationSource: "web", messageId: "m1", text: "Run it", startedAt: "2026-12-24T07:00:00Z", updatedAt: "2026-12-24T07:00:00Z" } };
+  const wordsStub = () => startT3Stub({ shell: { projects: [], threads: [{ id: "lane", title: "Lane", projectId: "p", status: "idle" }] }, turnItems: { lane: [typedWord as never] } });
+
+  test("no command gets less time per step than withT3Session gave it before: a 12 second read answers in one try", async () => {
+    const stub = await wordsStub();
+    try {
+      const slow = timedT3((what) => what.startsWith("auth session") ? 9_000 : 12_000);
+      expect((await t3ThreadWords(stubHome(stub), false, commandT3, slow.clock)("lane")).map((word) => word.text)).toEqual(["Run it"]);
+      expect(slow.calls).toEqual([{ argv: "auth session issue", ms: 10_000 }, { argv: "auth session revoke", ms: 10_000 }]);
+    } finally { await stub.stop(); }
+  });
+
+  test("a revoke that fails keeps the words already read", async () => {
+    const stub = await wordsStub();
+    try {
+      const slow = timedT3((what) => what === "auth session revoke" ? Number.POSITIVE_INFINITY : 0);
+      expect((await t3ThreadWords(stubHome(stub), false, commandT3, slow.clock)("lane")).map((word) => word.text)).toEqual(["Run it"]);
+    } finally { await stub.stop(); }
+  });
+
+  test("the merge gate reads a thread's words in one try of up to 8 seconds, the review-round card's own deadline", async () => {
+    const stub = await wordsStub();
+    try {
+      const home = stubHome(stub);
+      const slow = timedT3((what) => what.includes("/bounded") ? 4_000 : 0);
+      expect((await realGateIO(home, { T3CODE_THREAD_ID: "lane" }, async () => [], async () => [], slow.clock).words!()).map((word) => word.text)).toEqual(["Run it"]);
+      const hung = timedT3((what) => what.startsWith("auth session") ? 0 : Number.POSITIVE_INFINITY);
+      await expect(realGateIO(home, { T3CODE_THREAD_ID: "lane" }, async () => [], async () => [], hung.clock).words!()).rejects.toThrow("within 8000 ms");
+      expect(hung.calls.map(({ argv }) => argv)).toEqual(["auth session issue"]);
+      expect(hung.at()).toBe(8_000);
+    } finally { await stub.stop(); }
+  });
+
+  test("a hook's read, retry included, ends inside the hook's budget", async () => {
+    const server = {} as T3Server;
+    // Every step takes the whole limit it gets; the step at `hangAt` of each try times out, the others answer just in time.
+    for (const hangAt of [0, 1, 2, 3, 4]) {
+      let at = 0;
+      let step = 0;
+      const tries: number[] = [];
+      const clock: T3Clock = {
+        now: () => at,
+        cli: (ms) => () => { at += ms; return step++ % 5 === hangAt ? { status: null, stdout: "", error: `timed out after ${ms} ms` } : { status: 0, stdout: "" }; },
+        timer: (_what, ms, expire) => { at += ms; if (step++ % 5 === hangAt) expire(); return () => {}; },
+      };
+      const read = retryT3Timeout(hookT3, async ({ runCli, deadline, timeoutMs }) => {
+        tries.push(at);
+        step = 0;
+        for (let index = 0; index < 5; index += 1) {
+          let expired = false;
+          const answer = index % 2 ? (deadline("a T3 read", timeoutMs, () => { expired = true; }), expired) : (await runCli(server, [])).error !== undefined;
+          if (answer) throw new Error(`T3 did not answer a T3 read within ${timeoutMs} ms`);
+        }
+        return "threads";
+      }, clock);
+      await expect(read).rejects.toThrow("within 3000 ms");
+      expect(at).toBeLessThanOrEqual(hookT3.budgetMs);
+      expect(tries.length).toBe(hangAt <= 1 ? 2 : 1);
+    }
   });
 });

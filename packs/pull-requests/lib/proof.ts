@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { access, link, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, join } from "node:path";
 import { normalized, type HeardAnswer } from "./proof-answers.ts";
-import { cardLabel, choseOption, isRoundCardFor, mergeCardIn, typedChoice, typedWords } from "./pr-card.ts";
-import { agentsAcceptance, covers, fold, keptOwed, latestHold, live, mergeCardCondition, refText, usersAcceptance, type Decision, type DecisionState, type Ledger, type Mark, type PrRef, type Tier } from "./decision-ledger.ts";
+import { cardLabel, choseOption, isRoundCardFor, mergeCardIn } from "./pr-card.ts";
+import { agentsAcceptance, covers, fold, keptOwed, latestHold, live, mergeCardCondition, usersAcceptance, type Decision, type DecisionState, type Ledger, type Mark, type PrRef, type Tier } from "./decision-ledger.ts";
 import type { Family, Usage } from "./proof-models.ts";
 import { quietReason, type DeltaKind, type QuietStep, type SameTree } from "./proof-delta.ts";
 import { captureText, runnerCapture, type Capture } from "./proof-provenance.ts";
@@ -261,7 +261,7 @@ const paidConflictRead = (stoppedAt: string) => `HEAD holds a merge of the base 
 const fixesUnread = (limits: ReadLimits, latest: string): Stop => ({ lead: `${budgetLead(limits)}, and no read checks the production changes since ${short(latest)}.`, next: `${revertSince(latest)} When a merge of the base holds them, such as a conflict resolution, a revert cannot reach them, and the PR stays held until a read checks them. ${knownIssuesStep}` });
 const roundSpent = (limits: ReadLimits): Stop => ({ lead: `${budgetLead(limits)}.`, next: `No Known issues item stands in for an unreviewed production change; revert only unread production commits. ${knownIssuesStep}` });
 const roundCard = (identity: ProofIdentity, lead: string) => `Question: "${roundQuestion} ${cardLabel(identity)}: ${lead}" Options: "${runOption}", "${stopOption}". When they choose "${runOption}", run this command again with --override '<date> "<their full option label>"' (such as '${runOption}', including " (Recommended)" if present).`;
-const askUser = (identity: ProofIdentity, { lead, next }: Stop) => `${lead} Stop here, or ask the user for one --override read instead of closing and recreating the PR. ${roundCard(identity, lead)} To let the user type the answer, send the reason first with send_to_user or an earlier message, and end the turn with "${roundQuestion} ${cardLabel(identity)}" alone. When they choose "${stopOption}": ${next}`;
+const askUser = (identity: ProofIdentity, { lead, next }: Stop) => `${lead} Stop here, or ask the user for one --override read instead of closing and recreating the PR. ${roundCard(identity, lead)} When they choose "${stopOption}": ${next}`;
 const capReached = (identity: ProofIdentity, { lead, next }: Stop, mode: Mode) => `${lead} No agent read runs past the cap in mode ${mode} (hedge mode show). ${next} Do not ask the user for another round: a refusal at the cap is a stop, and an open blocker holds the merge. Only the user's --override runs one: when the user asks for it, confirm it with your question tool. ${roundCard(identity, lead)}`;
 const endWithoutUser = `When a blocker stays open, end the PR without the user: close it with a comment that names each open blocker, keep its branch, and file a follow-up issue that links both and says the work goes on by reopening this PR, never by a new one. Name the closed PR in the final report. Ask the user nothing: no round card, no override card, no question.`;
 export const closingStop = (mode: "auto" | "full") => mode === "full" ? endWithoutUser : "Hold the PR and report the blocker. Do not ask for another round.";
@@ -589,9 +589,6 @@ export async function usedAnswer(home: string, answer: HeardAnswer) {
   return recorded && usedOn(recorded.where);
 }
 
-/** The one sentence Hedge adds where it prints a question the user may answer by typing. */
-export const typeTheAnswer = "To let the user type the answer, send the context first with send_to_user or an earlier message, and end the turn with the question alone.";
-
 export const acceptGapOption = "Accept the gap";
 export const keepGapOption = "Keep the gap open";
 const gapLead = (identity: ProofIdentity, kind: string) => `Accept the ${kind} gap? ${identity.repository}#${identity.pr}:`;
@@ -601,52 +598,14 @@ export const recordGapCommand = (identity: ProofIdentity, kind: string) => `hedg
 
 export function askGap(identity: ProofIdentity, kind: string, reason: string, autonomy: Autonomy) {
   if (autonomy === "end") return `Decide the gap yourself: run hedge decision record --mark 🤖 --class proof-gap --kind ${kind} --pr ${identity.repository}#${identity.pr} --question ${shellQuoted(gapQuestion(identity, kind, reason))} --answer ${shellQuoted(acceptGapOption)} --rejected ${shellQuoted(keepGapOption)} --reason '<your reason>'. Keep the gap open while the proof can still run. It lands in the ledger as a 🤖 proof-gap decision, and ${endTableNote}.`;
-  return `Ask the user with your question tool. Question: "${gapQuestion(identity, kind, reason)}" Options: "${acceptGapOption}", "${keepGapOption}". When they choose "${acceptGapOption}", run ${recordGapCommand(identity, kind)}. ${typeTheAnswer}`;
+  return `Ask the user with your question tool. Question: "${gapQuestion(identity, kind, reason)}" Options: "${acceptGapOption}", "${keepGapOption}". When they choose "${acceptGapOption}", run ${recordGapCommand(identity, kind)}`;
 }
 
-const lower = (texts: string[]) => texts.map((text) => text.toLowerCase());
-const fullRefs = ({ repository, pr }: PrRef) => lower([`${repository}#${pr}`, `https://github.com/${repository}/pull/${pr}`, `[${repository}#${pr}](https://github.com/${repository}/pull/${pr})`]);
-const bareRefs = ({ repository, pr }: PrRef) => lower([`#${pr}`, `${pr}`, `${repository.split("/")[1]}#${pr}`]);
-
-/**
- * A typed request for one more round of this PR, such as "run one more round for owner/repo#12" or "please run another
- * round for #12": "full" when it names the PR with its owner and repository, "bare" when it gives only the number.
- */
-export function roundRequestFor(words: string, ref: PrRef): "full" | "bare" | undefined {
-  const request = /^(?:please )?run (?:one more|another) (?:review )?round (?:for|on) (\S+)$/.exec(typedWords(words));
-  if (!request) return undefined;
-  return fullRefs(ref).includes(request[1]!) ? "full" : bareRefs(ref).includes(request[1]!) ? "bare" : undefined;
-}
-
-/** What Hedge knows of a typed round reply beyond its words: see ThreadWord, and the checkout a bare number may name. */
-export type RoundFacts = { origin?: "turn" | "steer"; turn?: string; checkout?: string; lastRound?: string };
-
-// Hedge's round question in any form: the paired line, or anywhere in the agent's turn before the reply.
-const asksRound = (text: string) => /run one more review round/i.test(text.replace(/\s+/g, " "));
-
-function typedRoundChoice(answer: HeardAnswer, ref: PrRef, mode: Mode, ask: string, facts: RoundFacts) {
-  const turn = facts.turn ?? "";
-  if (mode !== "supervised" && (asksRound(answer.answered) || asksRound(turn) || turn.startsWith("…"))) throw new Error(`"${answer.words}" is a message the user typed after a round question in your turn, and this thread runs ${ref.repository} in mode ${mode}, where you never ask the round question: their reply does not count, however it is worded. Decide the round yourself within the caps, or stop`);
-  const request = roundRequestFor(answer.words, ref);
-  if (request) {
-    if (!facts.origin) throw new Error(`"${answer.words}" counts only when the user typed it in this machine's thread ${answer.thread}, in the thread's own messages and with nothing attached. Ask them there, or with your question tool`);
-    if (request === "bare") {
-      if (facts.checkout !== ref.repository) throw new Error(`"${answer.words}" gives the PR by its number alone, which counts only for the repository of this checkout. Ask the user to name ${refText(ref)} in full`);
-      if (facts.origin !== "turn" || !facts.lastRound || !(Date.parse(answer.at) > Date.parse(facts.lastRound))) throw new Error(`"${answer.words}" gives the PR by its number alone, which counts only in a message that started a turn after the PR's last finished round${facts.lastRound ? ` (${facts.lastRound})` : ""}. Ask the user to name ${refText(ref)} in full`);
-    }
-    return { question: `${roundQuestion} ${refText(ref)}`, answer: runOption };
-  }
-  if (answer.answered !== `${roundQuestion} ${cardLabel(ref)}`) throw new Error(`"${answer.words}" is a message the user typed. It counts only as a request for the round, such as "run one more round for ${refText(ref)}", or, in mode supervised, right after your message that is "${roundQuestion} ${cardLabel(ref)}" alone, with the reason sent before it with send_to_user or an earlier message. ${ask}`);
-  if (typedChoice(answer.words, [runOption], "yes") === undefined) throw new Error(`The user typed "${answer.words}", not "${runOption}". Stop the review loop`);
-  return { answer: runOption };
-}
-
-export function requireRoundChoice(answer: HeardAnswer, ref: PrRef, mode: Mode = "supervised", facts: RoundFacts = {}): { question?: string; answer?: string } | undefined {
+export function requireRoundChoice(answer: HeardAnswer, ref: PrRef) {
   const ask = `Ask the question that hedge proof printed, which starts "${roundQuestion} ${cardLabel(ref)}:", with the PR as owner/repo#n, a Markdown link or its URL, and the options "${runOption}" and "${stopOption}"`;
-  if (answer.source !== "question") return typedRoundChoice(answer, ref, mode, ask, facts);
+  if (answer.source !== "question") throw new Error(`"${answer.words}" is a message the user typed. Only their answer to your question tool counts. ${ask}`);
   if (!isRoundCardFor(answer.answered, ref)) throw new Error(`"${answer.words}" answers another question ("${answer.answered}"). ${ask}`);
   if (!choseOption(runOption, answer.words)) throw new Error(`The user chose "${answer.words}", not "${runOption}". Stop the review loop`);
-  return undefined;
 }
 
 type RoundDecision = { decision?: Decision; recorded?: undefined } | { decision: DecisionMark; recorded: true };
@@ -921,21 +880,6 @@ export async function authorOf(home: string, identity: ProofIdentity) {
 type Gap = { commit: string; reason: string; recordedAt: string; acceptance?: { instruction: string; acceptedAt: string; answer?: HeardAnswer } };
 
 const gapPath = (home: string, identity: ProofIdentity, kind: GapKind) => join(pullRequestDirectory(home, identity), "gaps", `${kind}.json`);
-
-/** The reason of the PR's current gap of this kind, as hedge proof gap recorded it, or undefined. */
-export function currentGapReason(home: string, ref: PrRef, kind: string): string | undefined {
-  try { return (JSON.parse(readFileSync(join(prDirectory(home, ref), "gaps", `${gapKind(kind)}.json`), "utf8")) as Gap).reason; } catch { return undefined; }
-}
-
-/** When the PR's last finished round saved its findings on this machine, or undefined. */
-export function lastFinishedRound(home: string, ref: PrRef): string | undefined {
-  const reviews = join(prDirectory(home, ref), "reviews");
-  const times = (existsSync(reviews) ? readdirSync(reviews) : []).flatMap((round) => {
-    const findings = join(reviews, round, "findings.md");
-    return existsSync(findings) ? [statSync(findings).mtimeMs] : [];
-  });
-  return times.length ? new Date(Math.max(...times)).toISOString() : undefined;
-}
 
 export async function recordGap(home: string, identity: ProofIdentity, kind: string, reason: string, now = new Date()) {
   const path = gapPath(home, identity, gapKind(kind));

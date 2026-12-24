@@ -33,9 +33,7 @@ const gapRef = "[a-z][a-z-]* \\([0-9a-f]{16}\\)";
 const mergeGrammar = new RegExp(`^(?:(?:should|shall|can|may) (?:i|we) |ready to )?merge (?:(?:the )?(?:pr|pull request) )?${prToken} at (?:(?:its |the )?head )?${sha}`
   + `(?:\\? an agent accepted (${heldItem}(?:, ${heldItem})*))?(?:[?.] it accepts the (${gapRef}(?: and ${gapRef})*) gaps?)?$`);
 const levelGrammar = new RegExp(`^(?:which|what) review level (?:does|should) ${prToken} get(?: for the whole pr \\(current head ${sha}\\))?$`);
-const kind = "[a-z][a-z-]*";
-const roundGrammar = (typed: boolean) => new RegExp(`^run one more review round\\? ${prToken}${typed ? "" : "(?:: .*)?"}$`);
-const typedGapGrammar = new RegExp(`^accept the (${kind}) gap\\? ${prToken}: \\S.*$`);
+const roundGrammar = new RegExp(`^run one more review round\\? ${prToken}(?:: .*)?$`);
 
 export type MergeCard = { head: string; held: string[]; gapRefs: string[]; gapKinds: string[] };
 
@@ -63,25 +61,6 @@ const onlyThisPr = (question: string, ref: PrRef) => {
   return namesAnotherPr(text) ? "" : text;
 };
 
-export const isRoundCardFor = (question: string, ref: PrRef, typed = false) => roundGrammar(typed).test(onlyThisPr(question, ref));
-
-/** The gap kind of the question a typed reply may accept: Hedge's own "Accept the <kind> gap? <owner/repo#n>: <reason>". */
-export const typedGapKinds = (question: string, ref: PrRef) => typedGapGrammar.exec(onlyThisPr(question, ref))?.[1]?.split(" and ");
-
-/** A typed reply with ASCII capitals in lower case, single spaces and without one final "." or "!". Only A-Z fold, so a sign such as the Kelvin K never turns into a letter. */
-export function typedWords(text: string): string {
-  return text.trim().replace(/[.!]$/, "").replace(/\s+/g, " ").trim().replace(/[A-Z]/g, (letter) => letter.toLowerCase());
-}
-
-/**
- * The option a typed reply chooses, in the option's own words, or undefined. The reply is the whole option, any case
- * and spacing, with at most one final "." or "!"; "yes" counts only where yes is given. Quote marks, a block quote, a
- * look-alike letter and any other words make it no option.
- */
-export function typedChoice(text: string, options: string[], yes?: string): string | undefined {
-  const words = typedWords(text);
-  if (yes !== undefined && words === "yes") return yes;
-  return options.find((option) => option.toLowerCase() === words);
-}
+export const isRoundCardFor = (question: string, ref: PrRef) => roundGrammar.test(onlyThisPr(question, ref));
 
 export const choseOption = (option: string, words: string) => [option, `${option} (Recommended)`].map(normalized).includes(normalized(words));

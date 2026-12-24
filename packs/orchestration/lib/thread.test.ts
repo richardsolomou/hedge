@@ -317,7 +317,7 @@ test("hedge thread find names the machine that has a thread, local or linked, wi
   expect(t3.rpcCalls.filter((call) => call.tag === "orchestration.getThreadProjection")).toEqual([]);
 });
 
-test("hedge thread read --words exports only what a person typed in a thread on a linked machine, and pairs none with a question, as the messages view shows no cards", async () => {
+test("hedge thread read --words exports only what a person typed in a thread on a linked machine, each with the reply it answered", async () => {
   const long = "z".repeat(60_000);
   const t3 = await stub(fixture([linkedEnvironment], [linkedThread("mcp:talk", { items: [
     linkedItem("user_message", "First ask"),
@@ -334,7 +334,7 @@ test("hedge thread read --words exports only what a person typed in a thread on 
   expect(read.host).toBe("devbox-2");
   expect(read.words.map((word: { thread: string; text: string; answered: string; source: string }) => [word.thread, word.text.length, word.answered, word.source])).toEqual([
     ["mcp:talk", "First ask".length, "", "typed"],
-    ["mcp:talk", 60_000, "", "typed"],
+    ["mcp:talk", 60_000, "Which branch?", "typed"],
   ]);
   expect(read.words[1].text).toBe(long);
 });
@@ -347,8 +347,8 @@ test("hedge thread read --words reads every page of a long thread on a linked ma
   const read = JSON.parse((await thread(t3, ["read", "long", "--words"])).output);
 
   expect(read.words.map((word: { text: string; answered: string; at: string }) => [word.text, word.answered, word.at])).toEqual([
-    ["Ask 1", "", "2026-10-25T07:01:00.000Z"],
-    ["Ask 140", "", "2026-10-25T07:20:00.000Z"],
+    ["Ask 1", "Reply 0", "2026-10-25T07:01:00.000Z"],
+    ["Ask 140", "Reply 139", "2026-10-25T07:20:00.000Z"],
   ]);
   expect(t3.toolCalls.filter((call) => call.name === "t3_thread_read" && call.args.view === "messages").map((call) => call.args.afterPosition)).toEqual([undefined, 99]);
 });

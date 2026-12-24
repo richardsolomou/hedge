@@ -247,8 +247,8 @@ test("only the user's own messages and question answers in T3 count as their wor
   const words = await readThreadWords(client as never, "thread-1", events);
 
   expect(words.map((word) => [word.thread, word.id, word.text, word.answered, word.source])).toEqual([
-    ["mcp:thread-1", "m1", "Yes, run it.", "", "typed"],
-    ["mcp:thread-1", "m2", "Yes from the phone.", "", "typed"],
+    ["mcp:thread-1", "m1", "Yes, run it.", "Shall I run round 3?", "typed"],
+    ["mcp:thread-1", "m2", "Yes from the phone.", "Shall I run round 3?", "typed"],
     ["mcp:thread-1", "q1:0", "Accept both (Recommended)", "Accept both gaps?", "question"],
   ]);
   expect(new Set(words.map((word) => word.at))).toEqual(new Set(["2026-10-25T07:02:00Z"]));

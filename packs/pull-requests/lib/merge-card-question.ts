@@ -1,7 +1,7 @@
 import { cardLabel, choseOption, mergeCardIn, storedCard } from "./pr-card.ts";
 import type { ThreadWord } from "./proof-answers.ts";
 import { fold, gateEngineVersion, gateOverride, keepOpenChoice, keptOpen as keepsOpen, latestHold, live, mergeCardChoice, mergeCardCondition, mergeCardQuestion, prRef, sameThread, type DecisionState, type Env, type LedgerEvent, type PrRef } from "./decision-ledger.ts";
-import { isTextList, latestGateResult, typeTheAnswer, type GateResult } from "./proof.ts";
+import { isTextList, latestGateResult, type GateResult } from "./proof.ts";
 import { grantFor, grantOf, noGrant, rememberingThreads, startedFromSlack, threadMode, threadModeOf, type Mode, type ReadThreads, type ResolvedMode, type ThreadMode } from "./mode.ts";
 import { normalized } from "./proof-answers.ts";
 import { answeredCap } from "../../base/lib/t3/index.ts";
@@ -263,12 +263,12 @@ export async function mergeQuestionLines(ref: PrRef, seed: Pull, given: GateIO, 
     if (!mergeCardOf(question, top, top.head)) return [];
     return [`gaps the card accepts: ${open.map(({ kind, reason }) => `${kind}: ${reason}`).join("; ")}`,
       `merge question with the gaps (thread ${io.thread ?? "unset"}): ${question}`,
-      `Show the gaps and their reasons in your message, then ask that question as one card in place of the gap cards, with the options "${mergeCardChoice}" and "${keepOpenChoice}", and record the answer, either one, with ${recordCommand(top)}. "${mergeCardChoice}" accepts the gaps at ${top.head.slice(0, 12)} and is the merge word for it. Copy the record IDs. Run the gate again. A replacement gap needs a new answer. ${typeTheAnswer}`];
+      `Show the gaps and their reasons in your message, then ask that question as one card in place of the gap cards, with the options "${mergeCardChoice}" and "${keepOpenChoice}", and record the answer, either one, with ${recordCommand(top)}. "${mergeCardChoice}" accepts the gaps at ${top.head.slice(0, 12)} and is the merge word for it. Copy the record IDs. Run the gate again. A replacement gap needs a new answer.`];
   }
   const hold = need.card && need.why === "kept" ? need.hold : undefined;
   return [
     ...lower.length ? [`merge question: first ask the card of each lower layer that holds a gap, alone, and record its answer${topNeedsCard ? " before you ask this one" : ""}: ${lower.toReversed().map(lowerStep).join("; ")}`] : [],
-    ...topNeedsCard ? [`merge question (${threadLabel(io.thread)}): ${exactQuestion(decisions, { layer: top, gaps })}`, typeTheAnswer] : [],
+    ...topNeedsCard ? [`merge question (${threadLabel(io.thread)}): ${exactQuestion(decisions, { layer: top, gaps })}`] : [],
     ...hold ? [`merge hold: "${keepOpenChoice}" holds ${layerName(top)} (${hold}): only a newer "${mergeCardChoice}" answer to this exact card, asked in this thread, lifts it, in mode full too`] : [],
   ];
 }

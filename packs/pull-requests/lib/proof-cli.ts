@@ -1,17 +1,17 @@
 import { closeSync, existsSync, openSync, statSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
-import { askGap, lastFinishedRound, typeTheAnswer, gapCardRef, levelLockDirectory, pinnedLevel, pullRequestDirectory, savedFindings, summaryGaps, authorOf, ciRunningCode, readDecisions, finishReview, requireClosingMode, listStanding, panelCommit, proofDirectory, readJson, readOwed, recordGap, recordGapCommand, recordStanding, requireRoundChoice, requireNone, requireProofs, requireReservation, respondToReview, reuseProof, reviewDirectory, reviewLabel, reviewNames, reviewRecords, reviewRoots, roundId, saveProof, startReview, storeCapturedFindings, unfinishedReview, writeJson, markRecorded, readReservation, recordReceipt, roundDirectories, unrecordedElsewhere, recordFailure, recordMalformed, dropFinalRead, droppedFinalReads, type Reservation, type CapturedBy, type ProofIdentity, type GapProof, type ProofSummary } from "./proof.ts";
+import { askGap, gapCardRef, levelLockDirectory, pinnedLevel, pullRequestDirectory, savedFindings, summaryGaps, authorOf, ciRunningCode, readDecisions, finishReview, requireClosingMode, listStanding, panelCommit, proofDirectory, readJson, readOwed, recordGap, recordGapCommand, recordStanding, requireRoundChoice, requireNone, requireProofs, requireReservation, respondToReview, reuseProof, reviewDirectory, reviewLabel, reviewNames, reviewRecords, reviewRoots, roundId, saveProof, startReview, storeCapturedFindings, unfinishedReview, writeJson, markRecorded, readReservation, recordReceipt, roundDirectories, unrecordedElsewhere, recordFailure, recordMalformed, dropFinalRead, droppedFinalReads, type Reservation, type CapturedBy, type ProofIdentity, type GapProof, type ProofSummary } from "./proof.ts";
 import { answerNumbers, earlierAnswers, triageRule, type FinishedRead } from "./proof-findings.ts";
 import { ledgerRoot, type PullHead } from "./proof-store.ts";
 import { AnswerTaken, appendHeard, appendOnce, decideAlone, hearUser, ledgerHolds, ledgerOf, modesOf } from "./decision-cli.ts";
 import { fold, gateEngineVersion, keptOwed, refText, tierOf, usersAcceptance, thisMachine, type Decision, type LedgerEvent } from "./decision-ledger.ts";
 import { LedgerUnavailable } from "./decision-store.ts";
 import { autonomyOf, gradeOf, type Grade } from "./proof-autonomy.ts";
-import { NoMode, commandModes, rememberingThreads, t3Threads, type Mode, type Modes, type ReadThreads } from "./mode.ts";
+import { commandT3, NoMode, rememberingThreads, t3Threads, type Mode, type Modes, type ReadThreads } from "./mode.ts";
 import { ciOf, readComment, readPullRequest, restJson, runIn, type PullRequest } from "./pr-ci.ts";
 import { isCommitSha } from "./proof-end-table.ts";
-import { askModel, family, isQuotaExhausted, otherFamily, modelLabel, quotaExitCode, readRubric, reviewerRow, sessionFamily, skillReferences, verifyRow, type Family, type Usage } from "./proof-models.ts";
+import { askModelOrClaude, family, isQuotaExhausted, otherFamily, modelLabel, quotaExitCode, readRubric, reviewerRow, sessionFamily, skillReferences, verifyRow, type Family, type Usage } from "./proof-models.ts";
 import { runProof, type RunIO } from "./proof-run.ts";
 import { requireMutationSweep } from "./proof-mutation-sweep.ts";
 import { combinedLens, lensBrief, lensIdle, lensLog, panelLenses, panelLines, publishPanel, readPlan, recordWorker, requeueFailed, resolveLens, runLens, stagedPlan, stagePanel, waitForPanel, withRoundLock, lockNewRound, processStart, roundLock, RoundBusy, RoundGone, type Lens, type LockOwner, type PanelIO, type Plan, type RoundLock, type StartTime } from "./proof-panel.ts";
@@ -38,7 +38,7 @@ import { checkClosingFix, closingReviewers, needsFiles } from "./closing-review.
 import { anchorCheck } from "./finding-anchors.ts";
 import { answeredLevel, antiOverengineeringLens, dangerOf, levelCardChoice, levelDecisionOf, lensesOf, levelLine, levelName, levelPrompt, levelQuestion, levelValue, effectiveLevel, rebloatWarning, splitHintLines, type Level, type ReviewLevel } from "./review-level.ts";
 import { reviewRules } from "./review-rules.ts";
-import type { HeardAnswer, ThreadWord, ThreadWords } from "./proof-answers.ts";
+import type { ThreadWords } from "./proof-answers.ts";
 import { numberSetting } from "../../base/lib/settings.ts";
 import { bunScript } from "../../../src/runner/bun.ts";
 
@@ -94,19 +94,11 @@ proof asks for it, ask the question it prints with your question tool, with the 
 "Stop here"; in mode auto and mode full, never solicit that card, and confirm it with your question tool only when the
 user asks for another round, without switching modes. Use the question hedge proof prints when it prints one; otherwise
 start the question with "Run one more review round? <owner/repo>#<n>:", with the PR as owner/repo#n, a Markdown link or
-its URL, and the same two options. Their choice of "Run one more round" there counts, quoted with the date they
+its URL, and the same two options. Only their choice of "Run one more round" there counts, quoted with the date they
 gave it (quote the full label when it ends with " (Recommended)"), for example
---override '2026-10-24 "Run one more round"'. A message they type in this machine's thread counts in two forms. In
-every mode, a request for the round, such as "run one more round for <owner/repo>#<n>", "please run another round for
-<owner/repo>#<n>" or "run one more review round on <PR URL>". It may give the PR by its number alone, as in "run one
-more round for #4197", only in a message that started a turn after the PR's last finished round, and only for the
-repository of this checkout. In mode supervised only, "yes" or "run one more round" typed right after your message
-that is "Run one more review round? <owner/repo>#<n>" alone, on one line, with the reason sent before it with
-send_to_user or an earlier message and no other question mark in your turn. In mode auto or full, no typed reply counts after your turn holds the round question,
-however it is worded; the mode is the looser of this thread's and the --thread one's. Quote their words as typed.
---thread names the T3 thread where they answered and defaults to this one (T3CODE_THREAD_ID). A refusal, a quoted or
-relayed message, a message with an attachment or from another machine or thread, a message in a thread that Slack
-started, or a general rule, such as "ship everything autonomously", does not answer a round. The question names the PR, and an answer to the question of another PR does not count. The
+--override '2026-10-24 "Run one more round"'. --thread names the T3 thread where they answered and defaults to this
+one (T3CODE_THREAD_ID). A typed message, a refusal, or a general rule, such as "ship everything autonomously", does
+not answer a round. The question names the PR, and an answer to the question of another PR does not count. The
 answer lands in the decision ledger as a 👤 review decision; one answer records one decision and starts one round.
 The round keeps the decision. List decisions with hedge decision list.
 A round starts only once its decision is in the ledger. A round that holds a decision stays reserved until the
@@ -347,6 +339,17 @@ line counts too. The cause starts with "quota exhausted", and hedge proof review
 HEDGE_PROOF_QUOTA_GRACE_MS changes the 5 minutes; 0 stops the run at once. Any other failed exit keeps the last lines
 of its stderr and runs once more after 30 seconds, so a restarted proxy can load its credentials;
 HEDGE_PROOF_RETRY_DELAY_MS changes the wait.
+With the setting pull-requests.quotaFallback on, a Codex reviewer or judge runs once more at once on Claude, without
+the retry, when it stops on spent quota or its last error is a spent-quota message, such as "You've hit your usage
+limit", "Quota exceeded" or "exceeded retry limit, last status: 429". It runs on the Claude row that same-family reads
+use: a Claude fresh-eyes row if the table has one, else the Claude review row. The call stops at most 15 seconds
+after "exceeded retry limit" or a second quota line with no model output since the first; log lines on stderr are no
+output. HEDGE_PROOF_QUOTA_GRACE_MS=0 stops it at its first quota line. One quota line, such as "Reconnecting... 1/5 (unexpected status
+429 Too Many Requests)", stops it after the 5 minutes, because Codex may have recovered and think in silence. A lone
+"Reconnecting... 1/5" is no quota line and runs until the time limit. The evidence names the model with "after Codex
+quota on <Codex model>". HEDGE_PROOF_REVIEWER or HEDGE_PROOF_JUDGE, or an unpinned _MODEL override, keeps the call
+where it is. A Claude failure fails the call, and a panel lens ends there. A stored judge verdict from Claude stays
+for the same input after Codex is back.
 
 A new --scope fixes or --scope final read ignores --lens and --knowledge and verifies the fixes. Only a user's
 --override with --lens requests another panel on that delta. Retrying a reserved panel keeps its lenses.
@@ -406,9 +409,7 @@ full with your reason as a 🤖 decision, and the set level wins until another i
 changes the derived level: ask "Which review level does <owner/repo>#<n> get?" with your question tool once the draft PR exists, then pass the id
 of their answer with --message, and --thread when they answered in another thread. Use owner/repo#n in plain text or as
 the label of its GitHub link. For names with two or more underscores, put the label in backticks. You can also ask "What review level should <owner/repo>#<n> get?". The level applies
-to the whole PR. To show the head, end the question with "get for the whole PR (current head <full SHA>)?". A typed
-level counts only right after your message that is one of those two "Which review level does" questions alone, word
-for word: send any context first with send_to_user or an earlier message.
+to the whole PR. To show the head, end the question with "get for the whole PR (current head <full SHA>)?".
 Hedge checks the head on GitHub and records the level as a 👤 decision. A level the user set uses the same
 budget rules and exceptions as hedge proof review --help describes. It never grades an ungraded PR.
 ${dangerHelp}
@@ -623,8 +624,8 @@ standing rule. A gate holds
 the lock of the PR's judge directory while it asks the judge, and a second gate of that PR that finds no saved verdict for its
 inputs stops, names the process that holds it, and shares nothing to the decision ledger. A gate run with --wait keeps the failure it shared when it read CI as running; run the gate again once the first ends. A gate whose process ended leaves its lock to the next gate. A judge gap on HEAD (gap
 --kind judge) lets the gate pass once a decision in the ledger accepts it: the user's answer, recorded with hedge
-decision record --mark 👤, or your own 🤖 decision in mode auto or full. A refusal never accepts it, and a
-typed message only as hedge decision --help says. The judge reads the condition of each accepted gap and fails one that HEAD breaks; the setting
+decision record --mark 👤, or your own 🤖 decision in mode auto or full. A refusal or a typed message never
+accepts it. The judge reads the condition of each accepted gap and fails one that HEAD breaks; the setting
 pull-requests.criticalPathFiles gives it the repository's critical-path list. The gate reads the decision ledger from
 a fresh fetch and the Tier from the merge-risk callout at HEAD; without a fresh fetch, no ledger decision counts and the
 gate fails closed. It prints each 🤖 acceptance that lapsed. The setting
@@ -867,7 +868,7 @@ async function askReviewer(reserved: SingleRound, head: ProofIdentity, author: F
   const read = { from, commit: head.commit, diff, diffFile, note: leftOutNote(leftOut), crossFamily: otherFamily(row, author) };
   const prompt = fixes ? verifyPrompt({ ...read, fixes }) : await fullPrompt(reserved.scope, read, files, records, head, context);
   await writeFile(diffFile, diff, { mode: 0o600 });
-  const answer = await askModel("reviewer", row, { prompt, cwd: topLevel(run) ?? cwd, readable: [join(home, ".agents/skills"), reserved.directory] }, env, limit);
+  const answer = await askModelOrClaude("reviewer", row, { prompt, cwd: topLevel(run) ?? cwd, readable: [join(home, ".agents/skills"), reserved.directory] }, env, limit, false, author);
   const label = reserved.round === "final" ? "The final read" : `Round ${reserved.round}`;
   if (!answer.ok) return reviewerFailure(reserved.directory, answer, label, print);
   if (fixes) return saveVerifyRead(reserved, head, { ...answer, label }, fixes, diff, print);
@@ -1024,8 +1025,9 @@ async function levelDecision(head: ProofIdentity, level: Level, before: Level, o
   const message = options.get("--message");
   if (message !== undefined) {
     let namedHead: string | undefined;
-    const heard = await hearUser({ class: "review", prs: [head], mark: "👤", message, thread: options.get("--thread"), takesTyped: true, fits: (answer) => {
-      const chosen = levelCardChoice(answer.answered, answer.words, head, answer.source !== "question");
+    const heard = await hearUser({ class: "review", prs: [head], mark: "👤", message, thread: options.get("--thread"), fits: (answer) => {
+      if (answer.source !== "question") throw new Error(`"${answer.words}" is a message the user typed. Only their answer to the level card counts: ask "${levelPrompt(head)}" with your question tool, with the options low, medium and high`);
+      const chosen = levelCardChoice(answer.answered, answer.words, head);
       namedHead = chosen.head;
       if (chosen.level !== level) throw new Error(`The user chose "${answer.words}", not "${level}". Run level set with the level they chose`);
     } }, context, ledger).catch(async (error: unknown) => { if (await setByThisAnswer(error, head, level, ledger)) return undefined; throw error; });
@@ -1033,7 +1035,7 @@ async function levelDecision(head: ProofIdentity, level: Level, before: Level, o
     if (namedHead && namedHead !== readPullRequest(head, context.run).head) throw new Error(`The head changed since the level card named ${namedHead}. Ask "${levelPrompt(head)}" again`);
     return { ...heard, question: levelQuestion(head), answer: `${heard.at.slice(0, 10)} "${level}"` };
   }
-  if ((await context.modes(head.repository)).mode === "supervised") throw new Error(`${refText(head)}: the thread runs in mode supervised (hedge mode show), where the user sets the level. Ask "${levelPrompt(head)}" with your question tool, with the options low, medium and high, then run hedge proof level set <their level> --message <id> with the id of their answer. ${typeTheAnswer}`);
+  if ((await context.modes(head.repository)).mode === "supervised") throw new Error(`${refText(head)}: the thread runs in mode supervised (hedge mode show), where the user sets the level. Ask "${levelPrompt(head)}" with your question tool, with the options low, medium and high, then run hedge proof level set <their level> --message <id> with the id of their answer`);
   return decideAlone({ class: "review", prs: [head], question: levelQuestion(head), answer: level, rejected: `Keep ${before}`, reason: required(options, "--reason", "level") }, context, ledger);
 }
 
@@ -1372,19 +1374,8 @@ async function decisionOf(options: Map<string, string>, head: ProofIdentity, con
   const mode = () => read ??= context.modes(head.repository).then(({ mode }) => mode);
   const words = options.get("--override");
   if (words === undefined) return { mode };
-  const thread = options.get("--thread");
-  const own = await mode();
-  // A typed reply counts under the looser mode of two threads: the one that runs this command, and the one that heard it.
-  const heardIn = thread === undefined ? undefined
-    : await commandModes({ ...context.env, T3CODE_THREAD_ID: thread }, () => ledgerOf(context).read(), context.threads ?? t3Threads(context.home), context.home)(head.repository).then(({ mode }) => mode, (error: Error) => error);
-  // hedge proof review takes no --repo, so head is the PR of this checkout.
-  const facts = { checkout: head.repository, lastRound: lastFinishedRound(context.home, head) };
-  const fits = (heard: HeardAnswer, word: ThreadWord) => {
-    if (heardIn instanceof Error && heard.source !== "question") throw new Error(`Hedge cannot tell which mode thread ${thread} runs in (${heardIn.message}), so a typed reply there does not count. Ask the user with your question tool`);
-    const current = [own, heardIn instanceof Error ? undefined : heardIn].find((each) => each !== undefined && each !== "supervised") ?? "supervised";
-    return requireRoundChoice(heard, head, current, { ...facts, origin: word.origin, turn: word.turn });
-  };
-  const decision = await hearUser({ class: "review", prs: [head], mark: "👤", words, thread, takesTyped: true, fits }, context, ledgerOf(context));
+  await mode();
+  const decision = await hearUser({ class: "review", prs: [head], mark: "👤", words, thread: options.get("--thread"), fits: (heard) => requireRoundChoice(heard, head) }, context, ledgerOf(context));
   return { mode, decision };
 }
 
@@ -1481,7 +1472,7 @@ export async function proofCommand(args: string[], context: ProofContext): Promi
   const own = split < 0 ? args : args.slice(0, split);
   if (own.includes("--help") || own.includes("-h")) { context.print(help(name, command)); return 0; }
   const json = own.includes("--json");
-  const threads = rememberingThreads(context.threads ?? t3Threads(context.home));
+  const threads = rememberingThreads(context.threads ?? t3Threads(context.home, commandT3));
   const modes = modesOf({ ...context, threads });
   const execute = () => {
     if (split >= 0 && !command.takesCommand) throw usageError(name, "Unknown option --");

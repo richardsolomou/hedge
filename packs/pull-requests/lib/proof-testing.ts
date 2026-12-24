@@ -284,8 +284,7 @@ printf '{"number":42,"url":"https://github.com/example/product/pull/42","baseRef
   };
   const words: ThreadWord[] = [];
   const thread = "mcp:thread-1";
-  // As the local reader gives a message typed in this thread with nothing attached: answered and turn hold the agent's turn.
-  const say = (text: string, answered = "Shall I run one more round?", id = `message-${words.length + 1}`, origin: ThreadWord["origin"] | null = "turn") => words.push({ thread, id, text, answered, at: clock.now.toISOString(), source: "typed", ...origin ? { origin, turn: answered } : {} });
+  const say = (text: string, answered = "Shall I run one more round?", id = `message-${words.length + 1}`) => words.push({ thread, id, text, answered, at: clock.now.toISOString(), source: "typed" });
   const choose = (option: string, question = "Run one more review round? example/product#42: the review budget is spent.") => words.push({ thread, id: `request-${words.length + 1}:0`, text: option, answered: question, at: clock.now.toISOString(), source: "question" });
   const chooseGap = (kind: string, reason: string, option = "Accept the gap", number = 42) => choose(option, `Accept the ${kind} gap? example/product#${number}: ${reason}`);
   const threadWords = async (name: string) => {
