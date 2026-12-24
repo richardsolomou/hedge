@@ -7,9 +7,11 @@ import { git, isolateGit, tempDirs } from "../../../src/testing/git.ts";
 import { devbox, engineSource, resolveEngine, skillSources } from "../../../src/testing/packs.ts";
 import { dispatch } from "../../base/hooks/run.ts";
 import { asksForDecision } from "../lib/prose-question.ts";
-import type { ShellThread } from "../../base/lib/t3/index.ts";
+import { t3CliRunner, type RunT3Cli, type ShellThread } from "../../base/lib/t3/index.ts";
+import { realT3Clock, type T3Clock } from "../../pull-requests/lib/mode.ts";
+import { stopCheckDeadlineMs } from "../lib/thread-waits.ts";
 import { startT3Stub } from "../../../src/integrations/t3/testing.ts";
-import { guardBackground, guardCard, guardStop, hiddenIn, hook, hookWith, killSwitch, type IsHidden, type ToolEvent, type StopEvent } from "./ask-guard.ts";
+import { askGuardT3, guardBackground, guardCard, guardStop, hiddenIn, hook, hookWith, killSwitch, liveShell, type IsHidden, type ToolEvent, type StopEvent } from "./ask-guard.ts";
 
 const temp = tempDirs();
 afterEach(() => temp.cleanup());
@@ -692,5 +694,39 @@ describe("the wake guard", () => {
     const lines = [codexPrompt("Relay it"), codexSays(waitLine)];
     const { stdout } = await routed("codex", async () => JSON.stringify({ transcript_path: transcript(...lines) }), home("Robin"));
     expect(JSON.parse(stdout).reason).toContain("nothing will wake this thread");
+  });
+});
+
+describe("the hook's T3 read", () => {
+  // A T3 CLI that hangs on the calls `hangs` picks, until the limit the hook gave it, and runs the stub's CLI otherwise.
+  const slowCli = (hangs: (call: number) => boolean) => {
+    const calls: { argv: string; ms: number }[] = [];
+    const clock: T3Clock & { at: number } = {
+      at: 0,
+      now: () => clock.at,
+      cli: (ms): RunT3Cli => (server, argv) => {
+        calls.push({ argv: argv.slice(0, 3).join(" "), ms });
+        if (!hangs(calls.length)) return t3CliRunner({ timeoutMs: ms })(server, argv);
+        clock.at += ms;
+        return { status: null, stdout: "", error: `timed out after ${ms} ms` };
+      },
+      timer: realT3Clock.timer,
+    };
+    return { clock, calls };
+  };
+
+  test("retries a timeout, and stops inside the wake check's deadline", async () => {
+    const lone: ShellThread = { id: "lone", title: "lone", projectId: "p", status: "idle" };
+    const stub = await startT3Stub({ shell: { projects: [], threads: [lone] } });
+    try {
+      const slow = slowCli((call) => call === 1);
+      expect((await liveShell(stub.home, slow.clock)("lone")).threads).toEqual([lone]);
+      expect(slow.calls.map(({ argv }) => argv)).toEqual(["auth session issue", "auth session issue", "auth session revoke"]);
+      const hung = slowCli(() => true);
+      await expect(liveShell(stub.home, hung.clock)("lone")).rejects.toThrow(`timed out after ${askGuardT3.callMs} ms`);
+      expect(hung.calls.map(({ argv }) => argv)).toEqual(["auth session issue", "auth session issue"]);
+      expect(hung.clock.at).toBeLessThanOrEqual(stopCheckDeadlineMs);
+      expect(askGuardT3.budgetMs).toBeLessThanOrEqual(stopCheckDeadlineMs);
+    } finally { await stub.stop(); }
   });
 });

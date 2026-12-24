@@ -97,7 +97,7 @@ class T3Rpc {
     await new Promise<void>((resolve, reject) => {
       const clearTimer = deadline(`connecting to ${server.origin}`, timeoutMs, () => {
         socket.close();
-        reject(new Error(`T3 did not answer at ${server.origin}`));
+        reject(new Error(`T3 did not answer at ${server.origin} within ${timeoutMs} ms`));
       });
       socket.onopen = () => {
         clearTimer();
