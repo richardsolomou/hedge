@@ -216,7 +216,7 @@ async function spawnWithLimit(command: string[], request: ModelRequest, env: Rec
   try {
     const running = child = Bun.spawn(command, { cwd: request.cwd, env: modelSessionEnv(env), stdin: new Blob([request.prompt]), stdout: "pipe", stderr: "pipe", detached: true });
     stop = setTimeout(() => stopGroup(running.pid), timeout);
-    const [stdout, stderr, code] = await Promise.all([watched(child.stdout, events ? eventLines(watch.stream()) : watch.stream()), watched(child.stderr, watch.stream()), child.exited, request.started?.(child.pid)]);
+    const [stdout, stderr, code] = await Promise.all([watched(child.stdout, events ? eventLines(watch.stream()) : watch.stream()), watched(child.stderr, watch.stream(true)), child.exited, request.started?.(child.pid)]);
     if (stalled) return { cause: `${quotaExhausted}: no progress after "${stalled}"`, ...quota };
     if (child.signalCode) return { cause: `stopped by ${child.signalCode} at the ${Math.round(timeout / 1000)} s limit` };
     if (code !== 0 && watch.waiting()) return { cause: `${quotaExhausted}: exit ${code} after "${watch.waiting()}"`, ...quota };

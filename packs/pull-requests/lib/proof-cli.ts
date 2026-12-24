@@ -343,7 +343,8 @@ With the setting pull-requests.quotaFallback on, a Codex reviewer or judge runs 
 the retry, when it stops on spent quota or its last error is a spent-quota message, such as "You've hit your usage
 limit", "Quota exceeded" or "exceeded retry limit, last status: 429". It runs on the Claude row that same-family reads
 use: a Claude fresh-eyes row if the table has one, else the Claude review row. The call stops at most 15 seconds
-after "exceeded retry limit" or a second quota line. One quota line, such as "Reconnecting... 1/5 (unexpected status
+after "exceeded retry limit" or a second quota line with no model output since the first; log lines on stderr are no
+output. HEDGE_PROOF_QUOTA_GRACE_MS=0 stops it at its first quota line. One quota line, such as "Reconnecting... 1/5 (unexpected status
 429 Too Many Requests)", stops it after the 5 minutes, because Codex may have recovered and think in silence. A lone
 "Reconnecting... 1/5" is no quota line and runs until the time limit. The evidence names the model with "after Codex
 quota on <Codex model>". HEDGE_PROOF_REVIEWER or HEDGE_PROOF_JUDGE, or an unpinned _MODEL override, keeps the call
