@@ -1,10 +1,22 @@
 import { isOneWayDoor, refText, riskCalloutOf, type DecisionState, type PrRef } from "./decision-ledger.ts";
 import type { PullRequest, Run } from "./pr-ci.ts";
 import { acceptor } from "./proof-end-table.ts";
-import { knownIssues, summaryGaps, type ProofSummary } from "./proof.ts";
+import { authorOf, knownIssues, reviewRecords, summaryGaps, type ProofIdentity, type ProofSummary } from "./proof.ts";
+import { isSwitchedModel, type Family } from "./proof-models.ts";
 
 export type Timeline = { opened?: string; ready?: string; draft?: true };
-type CardInput = { ref: PrRef; summary: ProofSummary; body: string; timeline: Timeline; held?: string[] };
+type CardInput = { ref: PrRef; summary: ProofSummary; body: string; timeline: Timeline; held?: string[]; fallback?: string };
+
+export async function readQuotaFallback(home: string, head: ProofIdentity, judge: string | undefined) {
+  const reviewers = (await reviewRecords(home, head)).map((review) => review.reviewer);
+  return quotaFallbackNote(reviewers, judge, await authorOf(home, head).catch(() => undefined));
+}
+
+export function quotaFallbackNote(reviewers: (string | undefined)[], judge: string | undefined, author: Family | undefined) {
+  const switched = [reviewers.some(isSwitchedModel) ? "review" : "", isSwitchedModel(judge) ? "judge" : ""].filter(Boolean);
+  if (!switched.length) return undefined;
+  return `${switched.join(" and ")} on Claude after Codex quota${author === "claude" ? ", same-family: the author is Claude too" : ""}`;
+}
 
 export function heldNames(summary: ProofSummary, decisions: DecisionState[]) {
   const ids = [...new Set(summaryGaps(summary).flatMap(({ gap }) => gap.accepted?.mark === "🤖" && gap.accepted.id ? [gap.accepted.id] : []))];
@@ -46,20 +58,20 @@ const riskReport = ({ judge }: ProofSummary) => (judge?.lines ?? []).filter((lin
 
 const listedIssues = (body: string) => knownIssues(body).map((line) => line.replace(/^[-*]\s+/, ""));
 
-export function mergeCardLine({ ref, summary, body, timeline, held = [] }: CardInput, now: Date) {
+export function mergeCardLine({ ref, summary, body, timeline, held = [], fallback }: CardInput, now: Date) {
   const gaps = summaryGaps(summary).map(({ kind, gap }) => `${kind} (${acceptor(gap)})${gap.reason ? `: ${gap.reason.replace(/\s+/g, " ")}` : ""}`);
   const issues = listedIssues(body);
   return `merge card: ${refText(ref)}: ${[
-    gradeText(body), ...riskReport(summary), levelText(summary, timeline, now.toISOString()), `gaps: ${gaps.join("; ") || "none"}`, ...held.length ? [`held: ${held.join(", ")}`] : [],
+    gradeText(body), ...riskReport(summary), levelText(summary, timeline, now.toISOString()), ...fallback ? [fallback] : [], `gaps: ${gaps.join("; ") || "none"}`, ...held.length ? [`held: ${held.join(", ")}`] : [],
     issues.length ? `${issues.length} known issue${issues.length === 1 ? "" : "s"}: ${issues.join("; ")}` : "no known issues",
     timesText(timeline, now),
   ].join(" · ")}`;
 }
 
-export function mergeCardBlock({ summary, body }: Pick<CardInput, "summary" | "body">) {
+export function mergeCardBlock({ summary, body, fallback }: Pick<CardInput, "summary" | "body" | "fallback">) {
   const gaps = summaryGaps(summary).map(({ kind }) => kind);
   return `**Merge card:** ${[
-    gradeText(body), `Review level ${summary.reviewLevel ?? "n/a"}`, `gaps: ${gaps.join(", ") || "none"}`,
+    gradeText(body), `Review level ${summary.reviewLevel ?? "n/a"}`, ...fallback ? [fallback] : [], `gaps: ${gaps.join(", ") || "none"}`,
     listedIssues(body).length ? "known issues listed" : "no known issues",
   ].join(" · ")}`;
 }

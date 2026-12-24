@@ -396,6 +396,7 @@
   "settings pull-requests.commentApproval \"people\"",
   "settings pull-requests.gateOnCandidate \"off\"",
   "settings pull-requests.panelSlots 3",
+  "settings pull-requests.quotaFallback \"off\"",
   "settings pull-requests.receiptHeading \"Testing\"",
   "settings pull-requests.reviewCeiling 3",
   "settings pull-requests.reviewTimeoutMinutes 20",

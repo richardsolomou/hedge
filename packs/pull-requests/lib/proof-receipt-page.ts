@@ -140,10 +140,10 @@ async function roundsOf(reviews: ReceiptReview[]): Promise<Round[]> {
     const { directory } = review;
     const reserved = await readJson<{ scope?: string; base?: string } | undefined>(join(directory, "round.json"), undefined);
     const lenses = await Promise.all((review.lenses ?? []).map(async (lens): Promise<Lens> => {
-      const status = await readJson<{ startedAt?: string; finishedAt?: string } | undefined>(join(directory, "lenses", `${lens.name}.json`), undefined);
+      const status = await readJson<{ startedAt?: string; finishedAt?: string; model?: string } | undefined>(join(directory, "lenses", `${lens.name}.json`), undefined);
       const answer = await readFile(join(directory, "lenses", `${lens.name}.md`), "utf8").catch(() => undefined);
       const seconds = status?.startedAt && status.finishedAt ? Math.round((Date.parse(status.finishedAt) - Date.parse(status.startedAt)) / 1000) : undefined;
-      return { title: lens.title, model: lens.model, ...seconds !== undefined ? { seconds } : {}, ...answer !== undefined ? { answer } : {}, ...status?.finishedAt ? { finishedAt: status.finishedAt } : {} };
+      return { title: lens.title, model: status?.model ?? lens.model, ...seconds !== undefined ? { seconds } : {}, ...answer !== undefined ? { answer } : {}, ...status?.finishedAt ? { finishedAt: status.finishedAt } : {} };
     }));
     const findings = review.findings.map((finding) => findingOf(finding.text, finding.answer ? finding.answer.text.replace(/^\s*(?:[-*]\s+)?\d+[.):]\s+/, "") : "unknown"));
     const finished = lenses.map((lens) => lens.finishedAt).filter((value): value is string => !!value).sort().at(-1);
