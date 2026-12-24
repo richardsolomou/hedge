@@ -127,7 +127,7 @@ function hubDisks(context: DiskWatchContext, local: string, sweepBelowGigabytes:
     const shownFree = `${(free.bytes / gigabyte).toFixed(1)}G free, ${shownInodes(free.inodes)}`;
     const look = `df -h ~; df -i ~; ${remoteHedge("prune --dry-run --no-fetch --min-idle-hours 1")}`;
     const prompt = `${box} has ${shownFree}, below ${alertBelowGigabytes}G or ${alertBelowInodes * 100}% of inodes, though a cleanup sweep ran within the hour. A full disk crashes T3 and every lane on the box, and without inodes every new file fails with ENOSPC.
-The sweep ran hedge prune, trimmed the T3 boot log, and ran the pnpm, uv and Go cache cleaners. It removed nothing else. Its report from this pass ends with the largest folders under $HOME:
+The sweep ran hedge prune, trimmed the T3 boot log, ran the pnpm, uv and Go cache cleaners, and ran the Docker, /tmp and listed-folder cleaners only where you turned them on. It removed nothing else. Its report from this pass ends with the largest folders under $HOME:
 
 ${report}
 
