@@ -6,6 +6,24 @@ Under each `### ` heading of a release, a line gives the date, the pull request,
 
 ## [Unreleased]
 
+### A typed request runs one more review round
+
+- `hedge proof review --override` now also takes the user's own message when it
+  is only a request such as "run one more round for owner/repo#12", "please run
+  another review round on #12" or the PR's URL. Before, only an answer on the
+  round card counted. It works in every mode, needs no question before it, and
+  counts once, typed after the PR's last finished round.
+- It counts only when the user typed it in this thread on this machine, with
+  nothing attached, in a thread that Slack did not start. `#12` alone counts
+  only for the checkout's own repository as Git reads it, never as `--repo`
+  names it. When this thread or the one `--thread` names runs mode auto or
+  mode full, it does not count after the agent's round question anywhere in
+  its messages since the user's previous message typed there. It never
+  answers a merge, a gap, a level or a mode.
+- The mode skills, the pull request guide and the cap refusals now say: when
+  the user typed such a request, run `hedge proof review --override` with it at
+  once and ask no card.
+
 ### A gate pass survives decisions about other pull requests
 
 - `hedge proof gate` now shares its pass when another thread records a

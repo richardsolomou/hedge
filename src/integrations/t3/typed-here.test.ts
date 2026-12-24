@@ -1,0 +1,30 @@
+import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { readThreadWords, type TurnItem } from "./index.ts";
+
+// A bounded thread as T3 recorded it: the user's first message keeps T3's own fields, and only its text changes.
+const captured = JSON.parse(readFileSync(join(import.meta.dir, "fixtures", "title-generated.json"), "utf8")) as { thread: Record<string, unknown>; visibleTurnItems: TurnItem[] };
+
+async function wordsOf(items: TurnItem[], thread: Record<string, unknown> | null) {
+  const client = {
+    getShell: async () => ({ projects: [], threads: [{ id: captured.thread.id }] }), call: async () => ({ projects: [], threads: [] }),
+    get: async () => ({ projection: { visibleTurnItems: items, ...thread ? { thread } : {} }, historyCursor: null, hasMoreHistory: false }),
+  };
+  return readThreadWords(client as never, String(captured.thread.id), "/nonexistent/state.sqlite", false, () => false);
+}
+
+test("a message of a captured T3 thread is typed here; inherited, synthetic, attached, in a moved thread or without the thread it is not", async () => {
+  const [first] = captured.visibleTurnItems;
+  const typed = (change: Partial<TurnItem["item"]> = {}, wrapper: Partial<TurnItem> = {}): TurnItem => ({ ...first!, ...wrapper, item: { ...first!.item, text: "run one more round for #42", ...change } });
+  const here = async (items: TurnItem[], thread: Record<string, unknown> | null = captured.thread) => (await wordsOf(items, thread)).map((word) => [word.source, word.here ?? false]);
+  expect(first!.visibility).toBe("local");
+  expect(await here([typed()])).toEqual([["typed", true]]);
+  expect(await here([typed()], { ...captured.thread, linkOrigin: null })).toEqual([["typed", true]]);
+  expect(await here([typed({}, { visibility: "inherited" })])).toEqual([["typed", false]]);
+  expect(await here([typed({}, { visibility: "synthetic" })])).toEqual([["typed", false]]);
+  expect(await here([typed({ attachments: [{ type: "file", name: "plan.md" }] })])).toEqual([["typed", false]]);
+  expect(await here([typed()], { ...captured.thread, linkOrigin: { sessionId: "s", label: "laptop" } })).toEqual([["typed", false]]);
+  expect(await here([typed()], null)).toEqual([["typed", false]]);
+  expect(await here([typed({ creationSource: "server" })])).toEqual([]);
+});

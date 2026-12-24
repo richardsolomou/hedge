@@ -65,7 +65,7 @@ function parse(args: string[], valued: string[]): Parsed {
 
 const threadsOf = (context: ModeContext) => context.threads ?? t3Threads(context.home, commandT3);
 
-function checkoutRepository(context: ModeContext) {
+export function checkoutRepository(context: Pick<ModeContext, "repository" | "cwd" | "env">) {
   if (context.repository) return context.repository();
   const origin = runIn(context.cwd, context.env)(["git", "remote", "get-url", "origin"]);
   return origin.code === 0 ? githubRepository(origin.stdout.trim()) : undefined;

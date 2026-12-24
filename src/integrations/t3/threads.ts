@@ -34,12 +34,19 @@ export type TurnItem = {
     id?: string; type: string; createdBy?: string; creationSource?: string; messageId?: string; text?: string;
     startedAt: string; completedAt?: string | null; updatedAt?: string | null; requestId?: string;
     questions?: Question[]; questionAnswer?: QuestionAnswer; allowCustomAnswer?: boolean;
+    attachments?: unknown; context?: unknown; scheduledTaskId?: unknown;
   };
+  visibility?: string;
 };
-type BoundedThread = { projection: { visibleTurnItems: TurnItem[] }; historyCursor: string | null; hasMoreHistory: boolean };
+type ThreadHead = { linkOrigin?: unknown } | null | undefined;
+type BoundedThread = { projection: { visibleTurnItems: TurnItem[]; thread?: ThreadHead }; historyCursor: string | null; hasMoreHistory: boolean };
 type HistoryPage = { items: TurnItem[]; nextCursor: string | null; hasMoreHistory: boolean };
 
-export type ThreadWord = { thread: string; id: string; text: string; answered: string; at: string; source: "question" | "typed" };
+/**
+ * Only when the caller passes asks: here, the user typed it in this thread on this machine with nothing attached (typedHere);
+ * asked, a whole message of the agent's since the user's previous message typed here matched asks.
+ */
+export type ThreadWord = { thread: string; id: string; text: string; answered: string; at: string; source: "question" | "typed"; here?: true; asked?: true };
 
 export function readSnapshots(client: T3Client): Promise<[ShellSnapshot, ShellSnapshot]> {
   return Promise.all([client.getShell<ShellSnapshot>(), client.call<ShellSnapshot>("orchestration.getArchivedShellSnapshot", {})]);
@@ -101,9 +108,10 @@ export function lastActivityAt(thread: ShellThread): string {
     .filter((date): date is string => Boolean(date)).sort().at(-1) ?? "";
 }
 
-export async function readTurnItems(client: Pick<T3HttpClient, "get">, threadId: string, keepPaging: (oldest: TurnItem | undefined, page: TurnItem[], read: TurnItem[]) => boolean): Promise<TurnItem[]> {
+export async function readTurnItems(client: Pick<T3HttpClient, "get">, threadId: string, keepPaging: (oldest: TurnItem | undefined, page: TurnItem[], read: TurnItem[]) => boolean, onThread?: (thread: ThreadHead) => void): Promise<TurnItem[]> {
   const path = `/api/orchestration/threads/${encodeURIComponent(threadId)}`;
   const bounded = await client.get<BoundedThread>(`${path}/bounded`);
+  onThread?.(bounded.projection.thread);
   let items = bounded.projection.visibleTurnItems;
   let last = items;
   let cursor = bounded.hasMoreHistory ? bounded.historyCursor : null;
@@ -118,6 +126,11 @@ export async function readTurnItems(client: Pick<T3HttpClient, "get">, threadId:
 
 export const answeredCap = 1000;
 const typedByUser = (item: TurnItem["item"]) => item.type === "user_message" && item.createdBy === "user" && ["web", "mobile"].includes(item.creationSource ?? "");
+// A message typedByUser counts as typed here when it is the thread's own item, in a thread that T3 shows and that did not
+// move here from another machine, with nothing attached, neither scheduled nor a card answer T3 relays as a message. A missing field fails.
+const typedHere = ({ item, visibility }: TurnItem, thread: ThreadHead) => Boolean(thread) && thread!.linkOrigin == null
+  && visibility === "local" && Array.isArray(item.attachments) && item.attachments.length === 0 && item.context == null && item.scheduledTaskId == null
+  && typeof item.messageId === "string" && !item.messageId.startsWith("async-answer:");
 
 function resolveAnswerText(questions: Question[] | undefined, questionId: string, answer: string | string[]): string {
   const options = questions?.find((question) => question.id === questionId)?.options;
@@ -125,17 +138,24 @@ function resolveAnswerText(questions: Question[] | undefined, questionId: string
   return [answer].flat().map(labelOf).join(", ");
 }
 
-export async function readThreadWords(client: T3HttpClient, value: string, statePath = t3StatePath(t3UserData(homedir())), latestOnly = false): Promise<ThreadWord[]> {
+export async function readThreadWords(client: T3HttpClient, value: string, statePath = t3StatePath(t3UserData(homedir())), latestOnly = false, asks?: (text: string) => boolean): Promise<ThreadWord[]> {
   const threadId = await resolveThreadId(client, value);
   const answeredInClient = questionsAnsweredInClient(statePath, threadId);
   const answerOf = (item: TurnItem["item"]) => item.type === "user_input_request" && answeredInClient().has(item.requestId ?? "") ? item.questionAnswer : undefined;
   const userWordAt = ({ item }: TurnItem) => (typedByUser(item) && Boolean(item.text)) || Object.keys(answerOf(item)?.answers ?? {}).length > 0;
-  const items = await readTurnItems(client, threadId, (_oldest, _page, read) => !latestOnly || !read.some(userWordAt));
+  let thread: ThreadHead;
+  const items = await readTurnItems(client, threadId, (_oldest, _page, read) => !latestOnly || !read.some(userWordAt), (head) => { thread = head; });
   const words: ThreadWord[] = [];
   let lastAssistant = "";
-  for (const { item } of items) {
-    if (item.type === "assistant_message" && item.text) lastAssistant = item.text;
-    if (typedByUser(item) && item.text) words.push({ thread: threadId, id: item.messageId ?? item.id ?? "", text: item.text, answered: lastAssistant.slice(0, answeredCap), at: item.updatedAt ?? item.startedAt, source: "typed" });
+  let asked = false;
+  for (const turn of items) {
+    const { item } = turn;
+    if (item.type === "assistant_message" && item.text) { lastAssistant = item.text; asked ||= asks?.(item.text) === true; }
+    if (typedByUser(item) && item.text) {
+      const here = asks !== undefined && typedHere(turn, thread);
+      words.push({ thread: threadId, id: item.messageId ?? item.id ?? "", text: item.text, answered: lastAssistant.slice(0, answeredCap), at: item.updatedAt ?? item.startedAt, source: "typed", ...here ? { here: true as const, ...asked ? { asked: true as const } : {} } : {} });
+      if (here) asked = false;
+    }
     const answer = answerOf(item);
     Object.entries(answer?.answers ?? {}).forEach(([question, text], index) => words.push({
       thread: threadId, id: `${item.id}:${index}`, text: resolveAnswerText(item.questions, question, text), answered: (answer!.questionTextById[question] ?? question).slice(0, answeredCap), at: item.updatedAt ?? item.startedAt, source: "question",

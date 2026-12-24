@@ -3,6 +3,7 @@ import { hostname } from "node:os";
 import { join } from "node:path";
 import type { ShellThread } from "../../base/lib/t3/index.ts";
 import { startT3Stub, ToolRefusal, type T3Fixture, type T3Stub } from "../../base/lib/t3/testing.ts";
+import { runActivity } from "./activity.ts";
 import { runThread } from "./thread.ts";
 import { linkedEnvironment, linkedItem, linkedThread, linkedTools, minutesAgo, shellThread, type LinkedThreadFixture } from "./testing.ts";
 
@@ -337,6 +338,21 @@ test("hedge thread read --words exports only what a person typed in a thread on 
     ["mcp:talk", 60_000, "Which branch?", "typed"],
   ]);
   expect(read.words[1].text).toBe(long);
+});
+
+test("hedge thread read --words and hedge activity --words print a local thread's typed words with no field beyond thread, id, text, answered, at and source", async () => {
+  const at = "2026-10-25T07:00:00.000Z";
+  const asked = `${"Here is what the read found. ".repeat(110)}Run one more review round? example/product#42`;
+  const given = fixture([linkedEnvironment], linkedThreads, [shellThread("mcp:local-talk")]);
+  const t3 = await stub({ ...given, projections: { "mcp:local-talk": { thread: { id: "mcp:local-talk", linkOrigin: null }, visibleTurnItems: [
+    { visibility: "local", item: { type: "assistant_message", text: asked, startedAt: at, updatedAt: at } },
+    { visibility: "local", item: { id: "item-1", messageId: "m-1", type: "user_message", createdBy: "user", creationSource: "web", text: "run one more round for example/product#42", attachments: [], startedAt: at, updatedAt: at } },
+  ] } } });
+  const words = [{ thread: "mcp:local-talk", id: "m-1", text: "run one more round for example/product#42", answered: asked.slice(0, 1000), at, source: "typed" }];
+  expect((await thread(t3, ["read", "local-talk", "--words"])).output).toBe(JSON.stringify({ host: "this-box", words }, null, 2));
+  const lines: string[] = [];
+  await runActivity(["--local", "--thread", "mcp:local-talk", "--words"], { home: t3.home, host: "this-box", print: (line) => lines.push(line) });
+  expect(lines.join("\n")).toBe(JSON.stringify([{ words, host: "this-box" }], null, 2));
 });
 
 test("hedge thread read --words reads every page of a long thread on a linked machine, each word at the time T3 gives its item", async () => {
