@@ -685,6 +685,26 @@ describe("a slow T3 answer", () => {
     expect(tries).toBe(1);
   });
 
+  test("only a T3 timeout retries, whichever step timed out", async () => {
+    const kinds: [string, number][] = [
+      ["T3 auth session issue failed: timed out after 10000 ms", 2],
+      ["T3 did not answer orchestration.getArchivedShellSnapshot within 10000 ms", 2],
+      ["T3 did not answer at http://127.0.0.1:1: no answer to /api/orchestration/shell within 10000 ms", 2],
+      ["T3 auth session revoke failed: shell-session timed out after 10000 ms", 2],
+      ["T3 gave no list of active threads; T3 auth session revoke failed: shell-session timed out after 10000 ms", 1],
+      // The socket gives the same words for a refused connection and a slow one, so neither retries.
+      ["T3 did not answer at http://127.0.0.1:1", 1],
+      ["T3 did not answer at http://127.0.0.1:1: Unable to connect", 1],
+      ["T3 auth session issue failed: exit 1: not signed in", 1],
+      ["T3 auth session issue failed: Hedge's 10000 ms for this T3 read ran out", 1],
+    ];
+    for (const [message, expected] of kinds) {
+      let tries = 0;
+      await expect(retryT3Timeout(commandT3, async () => { tries += 1; throw new Error(message); })).rejects.toThrow(message);
+      expect([message, tries]).toEqual([message, expected]);
+    }
+  });
+
   test("a hook's read, retry included, ends inside the hook's budget", async () => {
     const server = {} as T3Server;
     // Every step takes the whole limit it gets; the step at `hangAt` of each try times out, the others answer just in time.
