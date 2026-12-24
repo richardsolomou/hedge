@@ -74,7 +74,7 @@ const namesIn = (text: string, shown: boolean): Name[] => [...text.matchAll(name
   return { ...repository ? { repository } : match[6] ? { repo: match[6] } : {}, pr: Number(match[2] ?? match[4] ?? match[7] ?? match[8]), sure: shown && match[8] === undefined };
 }).filter(({ pr }) => pr > 0);
 
-/** Every number the message holds, for the whole message and for its last line. Undefined when the user may have read something else than Hedge can. */
+/** Every number the message holds, for the whole message and for its last block. Undefined when the user may have read something else than Hedge can. */
 export function numbersIn(message: string): { whole: Name[]; last: Name[] } | undefined {
   if (/[\u0000-\u0008]|\[\^[^\]]+\]/.test(message)) return undefined;
   const text = Bun.markdown.render(message, {

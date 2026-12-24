@@ -139,7 +139,7 @@ const typedHere = ({ item, visibility }: TurnItem, thread: ThreadHead) => Boolea
 type Typed = { at: string; until?: string };
 /**
  * When the user typed a message. T3 gives a queued one the time it ran, and its run the time it was typed. Without that run,
- * it is dated to the start of the turn it waited behind, so that every other word from then on is newer, and until says when it ran.
+ * it is dated to the last message before it that started a turn at once, when nothing was queued, so that every other word from then on is newer, and until says when it ran.
  */
 function typedTimes(items: TurnItem[], runs: Run[]) {
   const requested = new Map(runs.map((run) => [run.userMessageId, run.requestedAt]));
@@ -147,8 +147,8 @@ function typedTimes(items: TurnItem[], runs: Run[]) {
     if (["turn_start", "steer"].includes(item.inputIntent ?? "")) return { at: item.startedAt };
     const asked = item.messageId === undefined ? undefined : requested.get(item.messageId);
     if (asked !== undefined && Date.parse(asked) <= Date.parse(item.startedAt)) return { at: asked };
-    const run = item.inputIntent === "queued_turn" ? items.slice(0, index).findLast((earlier) => earlier.item.runId !== item.runId)?.item.runId : item.runId;
-    return { at: (items.find((earlier) => run && earlier.item.runId === run) ?? items[0]!).item.startedAt, until: item.startedAt };
+    const idle = items.slice(0, index).findLast((earlier) => typedByUser(earlier.item) && earlier.item.inputIntent === "turn_start");
+    return { at: (idle ?? items[0]!).item.startedAt, until: item.startedAt };
   };
 }
 

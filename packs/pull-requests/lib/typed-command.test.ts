@@ -506,6 +506,14 @@ test("a queued command without its time counts only when the user said nothing e
     hear(pr, [...working, waiting("mode full")]);
     expect(await setMode(pr, "full", "mode full")).toBe("ok");
   }
+  // Two messages queued in one turn: the second is no newer than a card answer given in that turn, however it ran.
+  for (const fields of [{ runId: "run-3" }, { runId: "run-2", inputIntent: "promoted_queued_to_steer" }]) {
+    const pr = await supervised();
+    decided(pr, { id: "d-held", at: at(4), answer: quote("Keep it open"), where: { thread: "thread-2", message: "card:1", machine: "box" } });
+    hear(pr, [...working, queued("$mode-full", 6), queued("merge #42", 9, fields)]);
+    expect([fields, await recordMerge(pr, "merge #42")]).toEqual([fields, "ok"]);
+    expect(await merging(pr)).toContain('chose "Keep it open"');
+  }
   const late = await supervised();
   hear(late, [...working, queued("merge #42", 9)], thread, ranAt(9, 11));
   expect(await recordMerge(late, "merge #42")).toBe("ok");
