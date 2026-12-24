@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { dispatch, runInProcessWithin } from "./run.ts";
 import { startT3Stub } from "../../../src/integrations/t3/testing.ts";
-import { sendDeadlineReason, slackSendCheck } from "./slack-merge.ts";
+import { hookChainMs, processClock, sendDeadlineReason, slackSendCheck } from "./slack-merge.ts";
 import { tempDirs } from "../../../src/testing/git.ts";
 import { slackThreadId } from "../lib/slack-started.ts";
 
@@ -52,6 +53,39 @@ test("a send check that cannot read T3 before its deadline is denied, the Codex 
     const late = async () => { clock = 20_000; return [{ id: "lane", title: "lane", projectId: "p", status: "idle" as const }]; };
     expect(await slackSendCheck(send, true, { home, env: { T3CODE_THREAD_ID: "lane" }, threads: late, deadline: hung(), now: () => clock })).toEqual(denied);
   } finally {
+    silent.stop(true);
+    await stub.stop();
+    temp.cleanup();
+  }
+});
+
+test("a send check after a slow hook in the same run answers by the hook chain's deadline, counted from the process start", async () => {
+  const temp = tempDirs();
+  const stub = await startT3Stub({ shell: { projects: [], threads: [] } });
+  const silent = Bun.serve({ port: 0, fetch: () => new Promise<never>(() => {}) });
+  const saved = { home: process.env.HOME, thread: process.env.T3CODE_THREAD_ID, now: processClock.now };
+  try {
+    // A T3 that issues sessions but never answers a read.
+    const home = temp.make("slack-chain-");
+    mkdirSync(join(home, ".t3/userdata"), { recursive: true });
+    const runtime = JSON.parse(readFileSync(join(stub.home, ".t3/userdata/server-runtime.json"), "utf8"));
+    writeFileSync(join(home, ".t3/userdata/server-runtime.json"), JSON.stringify({ ...runtime, origin: `http://127.0.0.1:${silent.port}` }));
+    const hooks = temp.make("slack-chain-hooks-");
+    writeFileSync(join(hooks, "a-merge-gate.ts"), "");
+    symlinkSync(join(import.meta.dir, "slack-merge.ts"), join(hooks, "slack-merge.ts"));
+    Object.assign(process.env, { HOME: home, T3CODE_THREAD_ID: "lane" });
+    let clock = 0;
+    processClock.now = () => clock;
+    // The first hook stands in for merge-gate spending its time; the clock then shows 50 ms left of the chain.
+    const inProcess = runInProcessWithin(resolve(import.meta.dir, "../../.."));
+    const run = async (path: string, provider: string, input: string) => path.endsWith("a-merge-gate.ts") ? (clock = hookChainMs - 50, { code: 0, stdout: "", stderr: "" }) : inProcess(path, provider, input);
+    const started = performance.now();
+    const answer = await dispatch(hooks, "claude", JSON.stringify({ tool_name: "mcp__t3_code__t3_thread_send", tool_input: { threadId: "other" } }), run);
+    expect(JSON.parse(answer.stdout).hookSpecificOutput).toMatchObject({ permissionDecision: "deny", permissionDecisionReason: sendDeadlineReason });
+    expect(performance.now() - started).toBeLessThan(2_000);
+  } finally {
+    processClock.now = saved.now;
+    for (const [key, value] of [["HOME", saved.home], ["T3CODE_THREAD_ID", saved.thread]] as const) value === undefined ? delete process.env[key] : process.env[key] = value;
     silent.stop(true);
     await stub.stop();
     temp.cleanup();

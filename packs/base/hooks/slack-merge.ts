@@ -15,15 +15,19 @@ export function fullGateInstalled(home: string): boolean {
 const denial = (reason: string) => ({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } });
 
 export const sendDeadlineMs = 15_000;
+// run.ts runs every PreToolUse hook in one process, one after another, under the host's 30 second timeout; merge-gate alone may take 15 seconds first.
+export const hookChainMs = 22_000;
+export const processClock = { now: () => performance.now() };
 export const sendDeadlineReason = "Hedge blocked this send: it could not read in time whether Slack started this thread or the one it goes to. Try again; Slack work stays in this thread or goes through delegate_task.";
 const after = (ms: number) => new Promise<void>((done) => { setTimeout(done, ms).unref(); });
 
 export type SendWhere = { home: string; env: Record<string, string | undefined>; codexInput?: string; threads?: ReadThreads; deadline?: Promise<void>; now?: () => number };
 
-/** Denies a send or launch out of Slack work. The whole check, the Codex thread match included, answers inside one deadline: a hook that runs past its host's timeout lets the call through. */
+/** Denies a send or launch out of Slack work. The whole check, the Codex thread match included, answers within sendDeadlineMs and before hookChainMs from the hook process's start: a hook chain that runs past its host's timeout lets the call through. */
 export async function slackSendCheck(call: { tool_name: string; tool_input: Record<string, unknown> }, send: boolean, where: SendWhere): Promise<object | undefined> {
-  const now = where.now ?? Date.now;
-  const endsAt = now() + sendDeadlineMs;
+  const now = where.now ?? processClock.now;
+  const left = Math.max(0, Math.min(sendDeadlineMs, hookChainMs - now()));
+  const endsAt = now() + left;
   const check = async () => {
     const { startedFromSlack, t3Threads } = await import("../../pull-requests/lib/mode.ts");
     const { hookThread } = await import("../../guards/lib/codex-thread.ts");
@@ -34,7 +38,7 @@ export async function slackSendCheck(call: { tool_name: string; tool_input: Reco
     if (send && !environmentId && typeof threadId === "string" && await startedFromSlack(where.home, threadId, threads)) return undefined;
     return denial("Keep Slack work in this thread or use delegate_task so the child keeps the merge card requirement.");
   };
-  const answer = await Promise.race([check(), (where.deadline ?? after(sendDeadlineMs)).then(() => denial(sendDeadlineReason))]);
+  const answer = await Promise.race([check(), (where.deadline ?? after(left)).then(() => denial(sendDeadlineReason))]);
   return now() > endsAt ? denial(sendDeadlineReason) : answer;
 }
 

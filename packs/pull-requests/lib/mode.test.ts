@@ -10,6 +10,7 @@ import { modeCommand, type ModeContext } from "./mode-cli.ts";
 import { chainOf, commandModes, commandT3, grantedBy, grantOf, hookT3, lineage, modeQuestion, realT3Clock, retryT3Timeout, startedFromSlack, t3Threads, threadMode, type T3Clock } from "./mode.ts";
 import { slackThreadId, recordSlackStart } from "../../base/lib/slack-started.ts";
 import { t3ThreadWords, type ThreadWord } from "./proof-answers.ts";
+import { realGateIO } from "../../guards/lib/merge-gate.ts";
 import { cleanFixtures, profileRemote } from "./proof-testing.ts";
 
 const disclosure = "Full merges pull requests in every repository this scope covers on its own, also where a repository wants your approval for each one.";
@@ -666,7 +667,7 @@ describe("a slow T3 answer", () => {
     try {
       for (const limits of [commandT3, hookT3]) {
         const { clock, calls } = slowCli(() => true);
-        await expect(chainOf("lane", t3Threads(stubHome(stub), limits, clock))).rejects.toThrow(`No mode: the T3 lineage of thread lane could not be read (T3 auth session issue failed: timed out after ${limits.callMs} ms)`);
+        await expect(chainOf("lane", t3Threads(stubHome(stub), limits, clock))).rejects.toThrow(`No mode: the T3 lineage of thread lane could not be read (T3 auth session issue failed: timed out after ${limits.cliMs ?? limits.callMs} ms)`);
         expect(calls.map(({ argv }) => argv)).toEqual(["auth session issue", "auth session issue"]);
       }
     } finally { await stub.stop(); }
@@ -754,6 +755,39 @@ describe("a slow T3 answer", () => {
       const { clock, calls } = slowCli((call) => call === 1);
       expect((await t3ThreadWords(stubHome(stub), false, commandT3, clock)("lane")).map((word) => word.text)).toEqual(["Run it"]);
       expect(calls).toEqual([{ argv: "auth session issue", ms: 10_000 }, { argv: "auth session issue", ms: 10_000 }, { argv: "auth session revoke", ms: 10_000 }]);
+    } finally { await stub.stop(); }
+  });
+
+  const typedWord = { item: { id: "m1", type: "user_message", createdBy: "user", creationSource: "web", messageId: "m1", text: "Run it", startedAt: "2026-12-24T07:00:00Z", updatedAt: "2026-12-24T07:00:00Z" } };
+  const wordsStub = () => startT3Stub({ shell: { projects: [], threads: [{ id: "lane", title: "Lane", projectId: "p", status: "idle" }] }, turnItems: { lane: [typedWord as never] } });
+
+  test("no command gets less time per step than withT3Session gave it before: a 12 second read answers in one try", async () => {
+    const stub = await wordsStub();
+    try {
+      const slow = timedT3((what) => what.startsWith("auth session") ? 9_000 : 12_000);
+      expect((await t3ThreadWords(stubHome(stub), false, commandT3, slow.clock)("lane")).map((word) => word.text)).toEqual(["Run it"]);
+      expect(slow.calls).toEqual([{ argv: "auth session issue", ms: 10_000 }, { argv: "auth session revoke", ms: 10_000 }]);
+    } finally { await stub.stop(); }
+  });
+
+  test("a revoke that fails keeps the words already read", async () => {
+    const stub = await wordsStub();
+    try {
+      const slow = timedT3((what) => what === "auth session revoke" ? Number.POSITIVE_INFINITY : 0);
+      expect((await t3ThreadWords(stubHome(stub), false, commandT3, slow.clock)("lane")).map((word) => word.text)).toEqual(["Run it"]);
+    } finally { await stub.stop(); }
+  });
+
+  test("the merge gate reads a thread's words in one try of up to 8 seconds, the review-round card's own deadline", async () => {
+    const stub = await wordsStub();
+    try {
+      const home = stubHome(stub);
+      const slow = timedT3((what) => what.includes("/bounded") ? 4_000 : 0);
+      expect((await realGateIO(home, { T3CODE_THREAD_ID: "lane" }, async () => [], async () => [], slow.clock).words!()).map((word) => word.text)).toEqual(["Run it"]);
+      const hung = timedT3((what) => what.startsWith("auth session") ? 0 : Number.POSITIVE_INFINITY);
+      await expect(realGateIO(home, { T3CODE_THREAD_ID: "lane" }, async () => [], async () => [], hung.clock).words!()).rejects.toThrow("within 8000 ms");
+      expect(hung.calls.map(({ argv }) => argv)).toEqual(["auth session issue"]);
+      expect(hung.at()).toBe(8_000);
     } finally { await stub.stop(); }
   });
 

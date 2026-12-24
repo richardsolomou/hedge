@@ -39,10 +39,10 @@ export async function readModeLedger(env: Env, read: () => Promise<LedgerEvent[]
 
 export type ReadThreads = (thread?: string) => Promise<ShellThread[]>;
 
-/** How long one T3 step may take, and how long the whole read may take, retry included. */
-export type T3Limits = { callMs: number; budgetMs: number };
-/** A command can wait: a loaded machine often needs more than 3 seconds to start the T3 CLI. */
-export const commandT3: T3Limits = { callMs: 10_000, budgetMs: Number.POSITIVE_INFINITY };
+/** How long one HTTP or socket step may take, one T3 CLI call if that differs, and the whole read, retry included. */
+export type T3Limits = { callMs: number; cliMs?: number; budgetMs: number };
+/** A command can wait: it gets withT3Session's own limits per step, which no command had more of before, and a retry. */
+export const commandT3: T3Limits = { callMs: 30_000, cliMs: 10_000, budgetMs: Number.POSITIVE_INFINITY };
 /** A hook answers before its host's timeout lets the call through, so both tries fit in one budget. */
 export const hookT3: T3Limits = { callMs: 3_000, budgetMs: 10_000 };
 export type T3Clock = { now(): number; cli(timeoutMs: number): RunT3Cli; timer: T3Deadline };
@@ -59,15 +59,17 @@ const timedOut = (error: unknown) => error instanceof Error && /(timed out after
 /** Runs a T3 read, and runs it once more when T3 timed out and a whole step still fits in the budget. Every step stops at the budget's end. */
 export async function retryT3Timeout<T>(limits: T3Limits, read: (steps: T3Steps) => Promise<T>, clock: T3Clock = realT3Clock): Promise<T> {
   const endsAt = clock.now() + limits.budgetMs;
-  const left = () => Math.max(0, Math.min(limits.callMs, endsAt - clock.now()));
+  const cliMs = limits.cliMs ?? limits.callMs;
+  const left = (ms: number) => Math.max(0, Math.min(ms, endsAt - clock.now()));
   const steps: T3Steps = {
     timeoutMs: limits.callMs,
     // A spawn limit of 0 means no limit, so a step past the budget does not start.
-    runCli: (server, argv) => { const ms = left(); return ms > 0 ? clock.cli(ms)(server, argv) : { status: null, stdout: "", error: `Hedge's ${limits.budgetMs} ms for this T3 read ran out` }; },
-    deadline: (what, ms, expire) => clock.timer(what, Math.min(ms, left()), expire),
+    runCli: (server, argv) => { const ms = left(cliMs); return ms > 0 ? clock.cli(ms)(server, argv) : { status: null, stdout: "", error: `Hedge's ${limits.budgetMs} ms for this T3 read ran out` }; },
+    deadline: (what, ms, expire) => clock.timer(what, left(Math.min(ms, limits.callMs)), expire),
   };
   try { return await read(steps); } catch (error) {
-    if (!timedOut(error) || endsAt - clock.now() < limits.callMs) throw error;
+    // A retry starts with a CLI call, so it runs while one such call still fits.
+    if (!timedOut(error) || endsAt - clock.now() < cliMs) throw error;
     return read(steps);
   }
 }
