@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { dispatch, runInProcessWithin } from "./run.ts";
 import { startT3Stub } from "../../../src/integrations/t3/testing.ts";
+import { hookT3 } from "../../pull-requests/lib/mode.ts";
 import { hookChainMs, processClock, sendDeadlineReason, slackSendCheck } from "./slack-merge.ts";
 import { tempDirs } from "../../../src/testing/git.ts";
 import { slackThreadId } from "../lib/slack-started.ts";
@@ -90,4 +91,19 @@ test("a send check after a slow hook in the same run answers by the hook chain's
     await stub.stop();
     temp.cleanup();
   }
+});
+
+test("a send check with no time left denies at once and starts no T3 read, and its worst case stays inside 25 seconds", async () => {
+  const temp = tempDirs();
+  try {
+    const reads: (string | undefined)[] = [];
+    const threads = async (thread?: string) => { reads.push(thread); return []; };
+    const send = { tool_name: "mcp__t3_code__t3_thread_send", tool_input: { threadId: "other" } };
+    const answer = await slackSendCheck(send, true, { home: temp.make("slack-late-"), env: { T3CODE_THREAD_ID: "lane" }, threads, now: () => hookChainMs });
+    expect(answer).toEqual({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: sendDeadlineReason } });
+    await Bun.sleep(50);
+    expect(reads).toEqual([]);
+    // A blocking CLI call holds back the deadline's timer, and a timed-out session issue is retried at once: two hook CLI limits.
+    expect(hookChainMs + 2 * (hookT3.cliMs ?? hookT3.callMs)).toBeLessThanOrEqual(25_000);
+  } finally { temp.cleanup(); }
 });

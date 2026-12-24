@@ -16,7 +16,8 @@ const denial = (reason: string) => ({ hookSpecificOutput: { hookEventName: "PreT
 
 export const sendDeadlineMs = 15_000;
 // run.ts runs every PreToolUse hook in one process, one after another, under the host's 30 second timeout; merge-gate alone may take 15 seconds first.
-export const hookChainMs = 22_000;
+// A hook read can block timers for two 3 second CLI calls (a timed-out issue and its retry), so the check stops 6 seconds short of 25.
+export const hookChainMs = 19_000;
 export const processClock = { now: () => performance.now() };
 export const sendDeadlineReason = "Hedge blocked this send: it could not read in time whether Slack started this thread or the one it goes to. Try again; Slack work stays in this thread or goes through delegate_task.";
 const after = (ms: number) => new Promise<void>((done) => { setTimeout(done, ms).unref(); });
@@ -28,6 +29,7 @@ export async function slackSendCheck(call: { tool_name: string; tool_input: Reco
   const now = where.now ?? processClock.now;
   const left = Math.max(0, Math.min(sendDeadlineMs, hookChainMs - now()));
   const endsAt = now() + left;
+  if (left === 0) return denial(sendDeadlineReason);
   const check = async () => {
     const { startedFromSlack, t3Threads } = await import("../../pull-requests/lib/mode.ts");
     const { hookThread } = await import("../../guards/lib/codex-thread.ts");

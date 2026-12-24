@@ -653,7 +653,7 @@ describe("a slow T3 answer", () => {
   };
   const threads = { projects: [], threads: [thread("lane", "conductor"), thread("conductor")] };
 
-  test("a command's slow first answer succeeds on the retry, and each step waits 10 seconds", async () => {
+  test("a command's slow first answer succeeds on the retry, and each CLI call waits 10 seconds", async () => {
     const stub = await startT3Stub({ shell: threads });
     try {
       const { clock, calls } = slowCli((call) => call === 1);
@@ -748,7 +748,7 @@ describe("a slow T3 answer", () => {
     } finally { await stub.stop(); }
   });
 
-  test("a command's read of a thread's words retries a timeout with 10 second steps", async () => {
+  test("a command's read of a thread's words retries a timeout, with 10 seconds per CLI call", async () => {
     const typed = { item: { id: "m1", type: "user_message", createdBy: "user", creationSource: "web", messageId: "m1", text: "Run it", startedAt: "2026-12-24T07:00:00Z", updatedAt: "2026-12-24T07:00:00Z" } };
     const stub = await startT3Stub({ shell: { projects: [], threads: [{ id: "lane", title: "Lane", projectId: "p", status: "idle" }] }, turnItems: { lane: [typed as never] } });
     try {
