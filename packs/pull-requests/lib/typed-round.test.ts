@@ -1,8 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
-import { cpSync, existsSync, utimesSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { recordSlackStart } from "../../base/lib/slack-started.ts";
 import { readThreadWords, type TurnItem } from "../../../src/integrations/t3/index.ts";
+import { startT3Stub } from "../../../src/integrations/t3/testing.ts";
+import { asksRound } from "./decision-cli.ts";
 import { modeCommand } from "./mode-cli.ts";
 import { checkout, cleanFixtures, finishRound, graded, inMode, ledgerDecisions, type Checkout } from "./proof-testing.ts";
 import { roundRequestFor } from "./proof.ts";
@@ -26,7 +28,7 @@ function hear(pr: Checkout, items: TurnItem[], projectionThread: object | null =
     getShell: async () => ({ projects: [], threads: [thread, { id: "mcp:thread-2" }] }), call: async () => ({ projects: [], threads: [] }),
     get: async () => ({ projection: { visibleTurnItems: items, ...projectionThread ? { thread: projectionThread } : {} }, historyCursor: null, hasMoreHistory: false }),
   };
-  pr.reader.words = () => readThreadWords(client as never, id, join(pr.home, "no-state.sqlite"));
+  pr.reader.words = () => readThreadWords(client as never, id, join(pr.home, "no-state.sqlite"), false, asksRound);
 }
 
 // A PR at its cap: review level low allows two reads, and both finished.
@@ -194,12 +196,35 @@ test("in mode auto and mode full the agent's round question blocks the request a
       hear(pr, [...items, typed(request)]);
       const run = await override(pr, head, request);
       expect([mode, run.code, started(pr)]).toEqual([mode, 1, false]);
-      expect(run.output).toContain("came right after your message");
+      expect(run.output).toContain(`came after you asked "Run one more review round?" in your messages since the user's previous message typed here, and this thread or the one --thread names runs example/product in mode ${mode}`);
     }
     hear(pr, [said(question), typed("not now", { messageId: "m-0" }), said(context), typed(request)]);
     expect((await override(pr, head, request)).code).toBe(0);
   }
 }, 120_000);
+
+test("only a message the user typed here ends what the agent asked: a relayed card answer or a scheduled message in between does not", async () => {
+  const { pr, head } = await atCap("full");
+  for (const between of [typed("ok", { messageId: "async-answer:r-1" }), typed("ok", { messageId: "m-0", scheduledTaskId: "task-1" })]) {
+    hear(pr, [said(question), between, said("Waiting."), typed(request)]);
+    const run = await override(pr, head, request);
+    expect([run.code, started(pr)]).toEqual([1, false]);
+    expect(run.output).toContain("came after you asked");
+  }
+}, 60_000);
+
+test("hedge proof review reads the agent's round question through its own T3 reader when no reader is given", async () => {
+  const { pr, head } = await atCap("full");
+  const t3 = await startT3Stub({ shell: { projects: [], threads: [{ ...thread, title: "thread-1", projectId: "product", status: "idle" }] }, projections: { "mcp:thread-1": { thread, visibleTurnItems: [said(question), typed(request)] } } });
+  try {
+    mkdirSync(join(pr.home, ".t3/userdata"), { recursive: true });
+    writeFileSync(join(pr.home, ".t3/userdata/server-runtime.json"), readFileSync(join(t3.home, ".t3/userdata/server-runtime.json")));
+    pr.reader.words = undefined;
+    const run = await override(pr, head, request);
+    expect([run.code, started(pr)]).toEqual([1, false]);
+    expect(run.output).toContain("came after you asked");
+  } finally { await t3.stop(); }
+}, 60_000);
 
 test("the round question check applies when the thread --thread names runs auto or full, and a mode that cannot be read refuses", async () => {
   const both = async () => [{ id: "thread-1", title: "thread-1", projectId: "product", status: "idle" }, { id: "thread-2", title: "thread-2", projectId: "product", status: "idle" }];

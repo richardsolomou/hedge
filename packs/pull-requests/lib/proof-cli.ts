@@ -102,10 +102,11 @@ one (T3CODE_THREAD_ID). The user's own message counts too, in every mode, when i
 more round for owner/repo#12", "please run another review round on #12" or the PR's URL, with an optional full stop:
 typed by them in this thread on this machine, with nothing attached, after the PR's last finished round, once. #12
 alone counts only for the repository of this checkout, as Git reads it, never as --repo names it. When this thread or
-the one --thread names runs mode auto or mode full, it does not count after your messages since the user's previous one
-ask the round question, however long they are. When the user typed such a request, run this command with it at once
-and ask no card. Any other typed message, a refusal, or a
-general rule, such as "ship everything autonomously", does not answer a round. The question names the PR, and an answer to the question of another PR does not count. The
+the one --thread names runs mode auto or mode full, it does not count when any of your messages since the user's
+previous message typed here asks the round question, however long they are. When the user typed such a request, run
+this command with it at once and ask no card. Any other typed message, a refusal, or a general rule, such as "ship
+everything autonomously", does not answer a round. The question names the PR, and an answer to the question of
+another PR does not count. The
 answer lands in the decision ledger as a 👤 review decision; one answer records one decision and starts one round.
 The round keeps the decision. List decisions with hedge decision list.
 A round starts only once its decision is in the ledger. A round that holds a decision stays reserved until the

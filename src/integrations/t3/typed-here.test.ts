@@ -11,7 +11,7 @@ async function wordsOf(items: TurnItem[], thread: Record<string, unknown> | null
     getShell: async () => ({ projects: [], threads: [{ id: captured.thread.id }] }), call: async () => ({ projects: [], threads: [] }),
     get: async () => ({ projection: { visibleTurnItems: items, ...thread ? { thread } : {} }, historyCursor: null, hasMoreHistory: false }),
   };
-  return readThreadWords(client as never, String(captured.thread.id), "/nonexistent/state.sqlite");
+  return readThreadWords(client as never, String(captured.thread.id), "/nonexistent/state.sqlite", false, () => false);
 }
 
 test("a message of a captured T3 thread is typed here; inherited, synthetic, attached, in a moved thread or without the thread it is not", async () => {

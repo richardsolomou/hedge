@@ -18,8 +18,8 @@ Under each `### ` heading of a release, a line gives the date, the pull request,
   only for the checkout's own repository as Git reads it, never as `--repo`
   names it. When this thread or the one `--thread` names runs mode auto or
   mode full, it does not count after the agent's round question anywhere in
-  its messages since the user's previous one. It never answers a merge, a gap,
-  a level or a mode.
+  its messages since the user's previous message typed there. It never
+  answers a merge, a gap, a level or a mode.
 - The mode skills, the pull request guide and the cap refusals now say: when
   the user typed such a request, run `hedge proof review --override` with it at
   once and ask no card.

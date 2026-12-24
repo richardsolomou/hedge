@@ -290,7 +290,7 @@ async function permitReview(identity: ProofIdentity, { spent, stop, counts, deci
     return { closing: true, council: { mode, digests: closed.evidence.map(evidenceDigest), correction: closed.correction } };
   }
   const refusal = "retry" in closed
-    ? `${stop.lead} Auto and Full share one closing read. ${closed.retry}`
+    ? `${stop.lead} Auto and Full share one closing read. ${closed.retry} ${typedRequest(identity)}`
     : mode === "full"
       ? `${stop.lead} No agent read runs past the cap in mode full (hedge mode show). No closing read runs: ${closed.stop}. ${stop.next} ${closingStop(mode)} ${typedRequest(identity)}`
       : `${capReached(identity, stop, mode)} No closing read runs: ${closed.stop}.`;
@@ -622,7 +622,7 @@ function typedRoundRequest(answer: HeardAnswer, ref: PrRef, facts: RoundFacts, a
   if (request === "bare" && facts.checkout?.toLowerCase() !== ref.repository.toLowerCase()) throw new Error(`"${answer.words}" names the PR by its number alone, which counts only for this checkout's own repository (${facts.checkout ?? "unreadable from Git"}), not ${ref.repository}. Ask the user to name ${ref.repository}#${ref.pr} in full`);
   if (facts.lastRound === undefined || !(Date.parse(answer.at) > facts.lastRound)) throw new Error(`"${answer.words}" counts only when typed after the PR's last finished round, and this message is older or the PR has none. Run the reads the budget allows first`);
   if (facts.mode instanceof Error) throw facts.mode;
-  if (facts.mode !== "supervised" && normalized(answer.said ?? answer.answered).includes(normalized(roundQuestion))) throw new Error(`"${answer.words}" came right after your message that asks "${roundQuestion}", and this thread runs ${ref.repository} in mode ${facts.mode}, where you never ask for a round: it does not count. Decide within the caps, or stop`);
+  if (facts.mode !== "supervised" && answer.asked) throw new Error(`"${answer.words}" came after you asked "${roundQuestion}" in your messages since the user's previous message typed here, and this thread or the one --thread names runs ${ref.repository} in mode ${facts.mode}, where you never ask for a round: it does not count. Decide within the caps, or stop`);
   return { question: `The user's typed request for one more review round of ${ref.repository}#${ref.pr}` };
 }
 

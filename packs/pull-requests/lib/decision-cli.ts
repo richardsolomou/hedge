@@ -274,7 +274,7 @@ export async function hearUser(input: Hearing, context: DecisionContext, ledger:
   if (!thread) throw new Error("The user's answer needs --thread with the id of the T3 thread where they gave it. A conductor may pass its own thread id");
   if (input.words !== undefined && input.message !== undefined) throw new Error("Pass --message or --words, not both");
   if (input.words !== undefined) await refuseInstructionQuote(context.home, input.words);
-  const answers = await (context.threadWords ?? t3ThreadWords(context.home, false, commandT3))(thread);
+  const answers = await (context.threadWords ?? t3ThreadWords(context.home, false, commandT3, undefined, asksRound))(thread);
   const refused = (error: Error) => input.words === undefined && input.message === undefined ? withAnswerIds(error, thread) : error;
   let tried: ThreadWord[];
   try { tried = candidates(answers, input, thread); } catch (error) { throw refused(error as Error); }
@@ -324,7 +324,10 @@ export function answeredAt(word: ThreadWord) {
   return iso;
 }
 
-const heardAnswer = (word: ThreadWord): HeardAnswer => ({ thread: word.thread, message: word.id, words: word.text, answered: word.answered, at: word.at, source: word.source, ...word.here ? { here: true, said: word.said } : {} });
+/** Whether a message of the agent's asks the round question; the reader marks a typed word asked when one did since the user's last. */
+export const asksRound = (text: string) => normalized(text).includes(normalized(roundQuestion));
+
+const heardAnswer = (word: ThreadWord): HeardAnswer => ({ thread: word.thread, message: word.id, words: word.text, answered: word.answered, at: word.at, source: word.source, ...word.here ? { here: true, ...word.asked ? { asked: true } : {} } : {} });
 
 function candidates(answers: ThreadWord[], { words, message, prs, kinds = [] }: Hearing, thread: string): ThreadWord[] {
   if (message !== undefined) {
