@@ -179,8 +179,9 @@ test("the Disk watch risk text names each removal the sweep can make, and each o
   for (const removal of [
     "hedge prune", "idle for 6 hours, or 24", "on the default branch", "merged pull request", "T3 thread is closed", "agent has been idle for a day",
     "lockfile and tool output changes", "Git no longer tracks", "boot log over 100 MB", "pnpm store prune", "uv cache prune", "go clean -cache",
+    "Only when you turn it on", "this machine's Docker", "docker builder prune --all", "docker image prune", "older than a day", "names itself as Docker",
   ]) expect(removes).toContain(removal);
-  for (const untouched of ["Nix garbage", "Cargo build output", "uv cache folder", "old T3 versions", "Docker", "Bun's cache"]) expect(never).toContain(untouched);
+  for (const untouched of ["Nix garbage", "Cargo build output", "uv cache folder", "old T3 versions", "Docker volumes, containers or tagged images", "Bun's cache"]) expect(never).toContain(untouched);
   expect(risk).toContain("It deletes no other file.");
 });
 
@@ -193,4 +194,84 @@ test("a disk out of inodes with bytes to spare runs every cleaner, and below 5% 
   expect(await diskSweep(run.options)).toBe(0);
   expect(run.logged.at(-1)).toBe("Still 14.0G free, 0% of inodes free, below the 5% inode alert floor. Nothing else is removed.");
   expect(run.printed).toEqual([`The folders under $HOME with the most files, for you to decide:\n9000000 ${home}/dev\n6000000 ${home}/dev/app-export\n2000000 ${home}/.cache`]);
+});
+
+const dockerOn = { HEDGE_SETTINGS: JSON.stringify({ "hub.diskSweepDocker": true }) };
+const socket = "--host unix:///var/run/docker.sock";
+const engineCheck = `docker ${socket} version --format {{.Server.Platform.Name}}`;
+const builderPrune = `docker ${socket} builder prune --builder default --all --force`;
+const builderDu = `docker ${socket} builder du --builder default`;
+const imagePrune = `docker ${socket} image prune --force --filter until=24h`;
+const imageList = `docker ${socket} image ls --filter dangling=true --format {{.ID}} {{.Size}}`;
+
+function dockerSweep(engine: Result | Error, fields: Partial<DiskSweepOptions> = {}, images = "") {
+  const timeouts: Record<string, number> = {};
+  const run = sweep({
+    cleaners: sweepCleaners(home, dockerOn).slice(5),
+    run: async (argv, timeoutMs) => {
+      const line = argv.join(" ");
+      run.ran.push(line);
+      timeouts[line] = timeoutMs;
+      if (line === engineCheck) { if (engine instanceof Error) throw engine; return engine; }
+      if (line === builderDu) return { code: 0, stdout: "ID\tRECLAIMABLE\nabc\ttrue\nShared:\t\t4GB\nReclaimable:\t16.59GB\nTotal:\t\t16.59GB\n", stderr: "" };
+      if (line === imageList) return { code: 0, stdout: images, stderr: "" };
+      return argv[0] === "du" ? { code: 0, stdout: duOutput, stderr: "" } : done;
+    },
+    ...fields,
+  });
+  return { ...run, timeouts };
+}
+
+test("the Docker cleaners are off unless hub.diskSweepDocker is true, and prune only this machine's Docker: its socket, its default builder, and dangling images older than a day", () => {
+  const names = (env: Record<string, string>) => sweepCleaners(home, env).map((cleaner) => cleaner.name);
+  const base = ["hedge prune", "trim the T3 boot log", "pnpm store prune", "uv cache prune", "go clean -cache"];
+  expect(names({})).toEqual(base);
+  expect(names({ HEDGE_SETTINGS: JSON.stringify({ "hub.diskSweepDocker": false }) })).toEqual(base);
+  expect(names({ HEDGE_SETTINGS: JSON.stringify({ "hub.diskSweepDocker": "true" }) })).toEqual(base);
+  const docker = sweepCleaners(home, dockerOn).slice(base.length) as Array<{ argv: string[]; guard: { argv: string[] }; preview: { argv: string[] } }>;
+  expect(docker.flatMap((cleaner) => [cleaner.guard.argv, cleaner.argv, cleaner.preview.argv].map((argv) => argv.join(" ")))).toEqual([
+    engineCheck, builderPrune, builderDu,
+    engineCheck, imagePrune, imageList,
+  ]);
+  expect(docker.some((cleaner) => /volume|container|system/.test(cleaner.argv.join(" ")))).toBe(false);
+});
+
+test("on Docker Engine the sweep checks the engine once, within 30 seconds, then prunes", async () => {
+  const run = dockerSweep({ code: 0, stdout: "Docker Engine - Community\n", stderr: "" });
+  await diskSweep(run.options);
+  expect(run.ran.slice(0, -1)).toEqual([engineCheck, builderPrune, imagePrune]);
+  expect(run.timeouts[engineCheck]).toBe(30_000);
+});
+
+test("no Docker prune runs unless this machine's engine names itself as Docker, and the skip names the real reason, in a dry run too", async () => {
+  const cases: Array<[Result | Error, string]> = [
+    [{ code: 0, stdout: "Podman Engine\n", stderr: "" }, `the engine at unix:///var/run/docker.sock names itself "Podman Engine", not Docker Engine or Docker Desktop`],
+    [{ code: 0, stdout: "Moby-compatible Docker Engine\n", stderr: "" }, `the engine at unix:///var/run/docker.sock names itself "Moby-compatible Docker Engine", not Docker Engine or Docker Desktop`],
+    [{ code: 0, stdout: "\n", stderr: "" }, "the engine at unix:///var/run/docker.sock gave no name"],
+    [{ code: 124, stdout: "", stderr: "" }, "the engine at unix:///var/run/docker.sock did not answer within 30 seconds"],
+    [{ code: 1, stdout: "", stderr: "failed to connect to the docker API at unix:///var/run/docker.sock; check if the path is correct and if the daemon is running: dial unix /var/run/docker.sock: connect: no such file or directory" }, "the engine check at unix:///var/run/docker.sock failed with exit 1: failed to connect to the docker API at unix:///var/run/docker.sock; check if the path is correct and if the daemon is running: dial unix /var/run/docker.sock: connect: no such file or directory"],
+    [new Error("spawn docker ENOENT"), "the engine check could not run: spawn docker ENOENT"],
+  ];
+  for (const dryRun of [false, true]) {
+    for (const [engine, reason] of cases) {
+      const run = dockerSweep(engine, { dryRun });
+      expect(await diskSweep(run.options)).toBe(0);
+      expect(run.ran.filter((line) => line.startsWith("docker"))).toEqual([engineCheck]);
+      expect(run.logged).toContain(`Skipped docker builder prune: ${reason}.`);
+      expect(run.logged).toContain(`Skipped docker image prune: ${reason}.`);
+    }
+  }
+});
+
+test("a dry run on Docker lists the reclaimable build cache and the dangling images, says the image list may overstate, and prunes nothing", async () => {
+  const run = dockerSweep({ code: 0, stdout: "Docker Desktop 4.40.0 (187762)\n", stderr: "" }, { dryRun: true }, "sha256:abc 1.2GB\nsha256:def 80MB\n");
+  expect(await diskSweep(run.options)).toBe(0);
+  expect(run.ran).toEqual([engineCheck, builderDu, imageList]);
+  expect(run.logged.slice(1)).toEqual([
+    "Would run docker builder prune: Reclaimable:\t16.59GB",
+    "Would run docker image prune: sha256:abc 1.2GB; sha256:def 80MB (every dangling image; the prune keeps those created in the last 24 hours, so this may overstate)",
+  ]);
+  const none = dockerSweep({ code: 0, stdout: "Docker Engine - Community\n", stderr: "" }, { dryRun: true });
+  await diskSweep(none.options);
+  expect(none.logged.at(-1)).toBe("Would run docker image prune: nothing to remove.");
 });

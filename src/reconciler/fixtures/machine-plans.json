@@ -377,6 +377,7 @@
   "settings hub.boxPoolSize 8",
   "settings hub.boxReapDays 3",
   "settings hub.diskAlertGigabytes 10",
+  "settings hub.diskSweepDocker false",
   "settings hub.diskSweepGigabytes 15",
   "settings hub.dreamSessions 150",
   "settings hub.proxyAccounts 2",
