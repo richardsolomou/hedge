@@ -12,7 +12,7 @@ export {
   answeredCap, findThread, isWaiting, lastActivityAt, matchThread, questionCard, readSnapshots, readLinkedThreadWords, readThread, readThreadWords, readTurnItems, sendMessage, sendModes, verifyAnsweredCard,
   type CardAnswer, type CardAsk, type PullRequestWatch, type SendMode, type SentMessage, type ShellProject, type ShellPullRequest, type ShellSnapshot, type ShellThread, type ThreadWord, type TurnItem,
 } from "./threads.ts";
-export { askedLast, pairTypedReplies } from "./typed-reply.ts";
+export { askedAlone, pairTypedReplies } from "./typed-reply.ts";
 export { steerScopes, steerThread, type SteerRequest, type SteerState, type Steered } from "./steer.ts";
 export { launchScratchThread, UnansweredLaunch, type ThreadLaunch } from "./launch.ts";
 export { t3Threads, threadUrl } from "./start.ts";

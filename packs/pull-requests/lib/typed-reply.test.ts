@@ -37,9 +37,9 @@ const later = (pr: Checkout) => { pr.clock.now = new Date(pr.clock.now.getTime()
 
 test("a typed Merge. right after the merge question is the merge word, recorded in the card's words, and a typed yes never is", async () => {
   const { pr, head, question } = await gated();
-  pr.say("yes", `CI is green.\n${question}`, "message-yes");
+  pr.say("yes", question, "message-yes");
   await expect(recordMerge(pr, "--message", "message-yes")).rejects.toThrow(`The user typed "yes", not "Merge" or "Keep it open"`);
-  pr.say("Merge.", `CI is green.\n${question}`, "message-merge");
+  pr.say("Merge.", question, "message-merge");
   const recorded = await recordMerge(pr, "--message", "message-merge");
   expect(recorded.output).toContain(`This is the user's merge word for ${ref} at ${head.slice(0, 12)}`);
   expect(ledgerDecisions(pr).at(-1)).toMatchObject({ question: `Merge ${link} at ${head}?`, answer: `2026-10-25 "Merge"`, scope: { condition: `${head}: merge card` }, where: { message: "message-merge" } });
@@ -73,11 +73,46 @@ test("an earlier question mark anywhere in the agent's turn stops a typed reply 
     await expect(recordMerge(pr, "--message", `message-${index}`)).rejects.toThrow("comes right after no question of Hedge's");
   }
   pr.say("Merge", `Keep it open?Reply yes. ${question}`, "message-same-line");
-  await expect(recordMerge(pr, "--message", "message-same-line")).rejects.toThrow("comes right after no question of Hedge's");
+  await expect(recordMerge(pr, "--message", "message-same-line")).rejects.toThrow("which is not the merge card");
   pr.say("Merge", `${question}\nOr keep it open.`, "message-after");
   await expect(recordMerge(pr, "--message", "message-after")).rejects.toThrow("comes right after no question of Hedge's");
-  pr.say("Merge", `CI is green: https://example.test/run/1.\n${question}`, "message-clean");
+  pr.say("Merge", question, "message-clean");
   expect((await recordMerge(pr, "--message", "message-clean")).code).toBe(0);
+  expect(await merges(pr, head)).toBe(true);
+});
+
+// Second review of PR 4, 1: a footnote T3 drops, or stray backticks before <details>, hid the merge question while the
+// user saw another one. A typed reply now counts only after a message that is Hedge's printed question alone.
+test("a typed Merge counts only after a message that is the merge question alone, as Hedge prints it: context, a footnote, HTML or another wording never counts", async () => {
+  const { pr, head, question } = await gated();
+  const note = "Say Merge to fold my scratch notes into one file.";
+  for (const [index, hidden] of [
+    `${note}\n\n[^n]: see the notes\n${question}`, `${note} They are fenced with \`\`\` as usual.\n\n<details><summary>Notes</summary>\n\nfenced with \`\`\` too\n\n${question}`,
+    `${question} [^n]`, `${question} <!-- -->`,
+  ].entries()) {
+    pr.say("Merge", hidden, `message-hidden-${index}`);
+    await expect(recordMerge(pr, "--message", `message-hidden-${index}`)).rejects.toThrow("comes right after no question of Hedge's");
+  }
+  pr.say("Merge", `Merge ${ref} at ${head}?`, "message-plain");
+  await expect(recordMerge(pr, "--message", "message-plain")).rejects.toThrow(`A typed reply counts for a merge only right after your message that is "${question}" alone, word for word as Hedge printed it`);
+  for (const [index, other] of [`merge ${link} at ${head}`, `Should I merge ${link} at ${head}?`, `Merge ${link} at ${head.toUpperCase()}?`].entries()) {
+    pr.say("Merge", other, `message-other-${index}`);
+    await expect(recordMerge(pr, "--message", `message-other-${index}`)).rejects.toThrow(/word for word as Hedge printed it|not the merge card|comes right after no question/);
+  }
+  expect(await merges(pr, head)).toBe(false);
+  pr.say("Merge", ` ${question}\n`, "message-alone");
+  expect((await recordMerge(pr, "--message", "message-alone")).code).toBe(0);
+  expect(await merges(pr, head)).toBe(true);
+});
+
+// Second review of PR 4, 3: a later typed reply to another question hid the card answer before it.
+test("record without --words skips a later typed reply to another kind of question, such as a level or a gap, and finds the merge card answer", async () => {
+  const { pr, head, question } = await gated();
+  pr.choose("Merge", question);
+  pr.say("high", `Which review level does ${ref} get?`);
+  pr.say("yes", `Accept the live-run gap? ${ref}: No sandbox`);
+  expect((await recordMerge(pr)).output).toContain(`This is the user's merge word for ${ref} at ${head.slice(0, 12)}`);
+  expect(ledgerDecisions(pr).at(-1)).toMatchObject({ where: { message: "request-1:0" } });
   expect(await merges(pr, head)).toBe(true);
 });
 
@@ -138,9 +173,15 @@ test("a typed yes accepts a gap only right after Hedge's own gap question with t
   const accept = (...extra: string[]) => pr.decide("record", "--mark", "👤", "--class", "proof-gap", "--kind", "prod-shape", "--pr", ref, ...extra);
   const asked = "Accept the prod-shape gap? example/product#42: No sandbox";
   pr.say("yes", "No sandbox.\nAccept the prod-shape gap? example/product#42", "message-reason-above");
-  await expect(accept("--message", "message-reason-above")).rejects.toThrow(`whose last line is "${asked}", word for word`);
+  await expect(accept("--message", "message-reason-above")).rejects.toThrow("comes right after no question of Hedge's");
   pr.say("yes", "Accept the prod-shape gap? example/product#42: no sandbox", "message-other-words");
-  await expect(accept("--message", "message-other-words")).rejects.toThrow(`whose last line is "${asked}", word for word`);
+  await expect(accept("--message", "message-other-words")).rejects.toThrow(`that is "${asked}" alone, word for word`);
+  for (const [index, reason] of ["No sandbox [^n]", "No sandbox <details>"].entries()) {
+    await pr.hedge("gap", "--kind", "prod-shape", "--reason", reason);
+    pr.say("yes", `Accept the prod-shape gap? example/product#42: ${reason}`, `message-hiding-${index}`);
+    await expect(accept("--message", `message-hiding-${index}`)).rejects.toThrow("comes right after no question of Hedge's");
+  }
+  await pr.hedge("gap", "--kind", "prod-shape", "--reason", "No sandbox");
   pr.say("yes", "Accept the live-run gap? example/product#42: No sandbox", "message-other-kind");
   await expect(accept("--message", "message-other-kind")).rejects.toThrow("does not name the prod-shape gap");
   pr.say("no", asked, "message-no");
@@ -149,11 +190,11 @@ test("a typed yes accepts a gap only right after Hedge's own gap question with t
   pr.say("yes", asked, "message-before-change");
   later(pr);
   await pr.hedge("gap", "--kind", "prod-shape", "--reason", "The migration was never tried on real data");
-  await expect(accept("--message", "message-before-change")).rejects.toThrow(`whose last line is "Accept the prod-shape gap? example/product#42: The migration was never tried on real data", word for word`);
+  await expect(accept("--message", "message-before-change")).rejects.toThrow(`that is "Accept the prod-shape gap? example/product#42: The migration was never tried on real data" alone, word for word`);
   expect((await pr.hedge("gate")).code).toBe(3);
   later(pr);
   const current = "Accept the prod-shape gap? example/product#42: The migration was never tried on real data";
-  pr.say("Yes.", `Only the migration is unproven.\n${current}`, "message-yes");
+  pr.say("Yes.", current, "message-yes");
   expect((await accept()).code).toBe(0);
   expect(ledgerDecisions(pr).at(-1)).toMatchObject({ question: current, answer: `2026-10-25 "Accept the gap"`, effect: "accept", where: { message: "message-yes" } });
   expect((await pr.hedge("gate")).code).toBe(0);
@@ -213,11 +254,14 @@ test("in mode supervised, a typed yes right after the round question starts one 
   inMode(pr, "supervised");
   const third = await cleanSecondRound(pr);
   const override = (words: string) => pr.hedge(...third, "--override", `2026-10-25 "${words}"`, "--thread", "thread-1");
-  pr.say("no", roundQuestion);
+  const alone = "Run one more review round? example/product#42";
+  pr.say("no", alone);
   await expect(override("no")).rejects.toThrow(`The user typed "no", not "Run one more round"`);
-  pr.say("yes", `${roundQuestion}: Round 2 is clean.`);
-  await expect(override("yes")).rejects.toThrow("It counts only as a request for the round");
-  pr.say("yes", roundQuestion);
+  for (const asked of [`${alone}: Round 2 is clean.`, roundQuestion, `${alone} [^n]`]) {
+    pr.say("yes", asked);
+    await expect(override("yes")).rejects.toThrow("It counts only as a request for the round");
+  }
+  pr.say("yes", alone);
   expect((await override("yes")).code).toBe(0);
   expect(existsSync(join(pr.pullRequest, "reviews/3"))).toBe(true);
   expect(ledgerDecisions(pr).at(-1)).toMatchObject({ question: "Run one more review round? example/product#42", answer: `2026-10-25 "Run one more round"` });

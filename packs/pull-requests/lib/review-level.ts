@@ -108,7 +108,9 @@ export const answeredLevel = (answer: string) => /^(?:(low|medium|high)|\d{4}-\d
 
 export function levelCardChoice(question: string, choice: string, ref: PrRef, typed = false) {
   const card = levelCardIn(question, ref);
-  if (!card) throw new Error(`The user answered "${question}", not the level card. Ask "${levelPrompt(ref)}" with the options low, medium and high, with the PR as owner/repo#n, a Markdown link or its URL${typed ? "; a typed level counts only right after your message whose last line is that question" : ""}`);
+  if (!card) throw new Error(`The user answered "${question}", not the level card. Ask "${levelPrompt(ref)}" with the options low, medium and high, with the PR as owner/repo#n, a Markdown link or its URL${typed ? `; a typed level counts only right after your message that is that question alone` : ""}`);
+  // A typed level answers only the text Hedge prints, with or without the head ending, so nothing in the question can hide.
+  if (typed && ![levelPrompt(ref), levelPrompt(ref).replace(/\?$/, ` for the whole PR (current head ${card.head})?`)].includes(question)) throw new Error(`The user typed a level after "${question}". A typed level counts only right after your message that is "${levelPrompt(ref)}" alone, word for word, or that question ending "get for the whole PR (current head <full SHA>)?". Ask the level card with your question tool, or send any context first and end your turn with the question alone`);
   const level = (typed ? typedChoice(choice, [...levels]) : /^(low|medium|high)(?: \(recommended\))?$/i.exec(choice.trim())?.[1]?.toLowerCase()) as Level | undefined;
   if (!level) throw new Error(`The user chose "${choice}", which names no level. Ask the level card with the options low, medium and high`);
   return { level, head: card.head };

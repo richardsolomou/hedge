@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readLinkedThreadWords, readThreadWords } from "./index.ts";
 import { writeT3EventStore } from "./testing.ts";
-import { askedLast } from "./typed-reply.ts";
+import { askedAlone, toolCall } from "./typed-reply.ts";
 
 const cleanups: (() => void)[] = [];
 afterEach(() => { for (const cleanup of cleanups.splice(0)) cleanup(); });
@@ -68,6 +68,21 @@ test("a typed reply pairs with the agent's messages since the user's last word: 
   expect(await pairs([said(question), typed("m1", "Merge"), typed("m2", "Merge")])).toEqual({ m1: question, m2: "" });
 });
 
+// Second review of PR 4, 1: context goes first, through send_to_user or an earlier message; a question there still stops the pair.
+test("send_to_user before the question keeps the pair; a question asked through it, a page or unreadable tool input breaks it", async () => {
+  const send = (input: unknown, toolName = "mcp__t3-code__send_to_user") => item({ type: "dynamic_tool", toolName, input });
+  expect(await pairs([typed("m0", "Go"), send({ message: "CI is green. The gaps are below." }), said(question), typed("m1", "Merge")])).toEqual({ m0: "", m1: question });
+  expect(await pairs([send({ message: "CI is green." }, "t3-code.send_to_user"), said("The diff is small."), said(question), typed("m1", "Merge")])).toEqual({ m1: question });
+  for (const asking of [
+    send({ message: "Deploy to production too?" }), send(JSON.stringify({ message: "Deploy too?" })), send({ server: "t3-code", tool: "send_to_user", arguments: { message: "Deploy too?" } }),
+    send({ server: "t3-code", tool: "send_to_user", arguments: JSON.stringify({ message: "Deploy too؟" }) }), send({ html: "<p>Merge my notes?</p>" }, "t3-code.html_render"),
+    send({ html: "<p>Notes</p>" }, "t3-code.html_preview"), send("{\"message\": \"cut off at T3's size c"), send({ arguments: "not json" }), send({ label: "Token", reason: "To merge" }, "mcp__t3-code__request_secret"),
+  ]) {
+    expect(await pairs([asking, said(question), typed("m1", "Merge")])).toEqual({ m1: "" });
+  }
+  expect(await pairs([said("Should I deploy too?"), said(question), typed("m1", "Merge")])).toEqual({ m1: "" });
+});
+
 // Review of PR 4, 1: a message typed before the question, then queued or steered in, lands right after it.
 test("only a reply that started a turn pairs: a queued or steered one, or one without an intent, pairs nothing", async () => {
   expect(await pairs([said(question), typed("m1", "Merge")])).toEqual({ m1: question });
@@ -96,50 +111,67 @@ test("a relayed or agent message earlier in the turn does not end the scan: an o
   expect(await pairs([typed("m0", "Go"), said("Working."), relay, said(question), typed("m1", "Merge")])).toEqual({ m0: "", m1: question });
 });
 
-// Review of PR 4, 5: raw HTML can hide the question, such as an open comment around it.
-test("raw HTML anywhere in the agent's turn, outside a code span, pairs nothing", async () => {
-  for (const hidden of [`Type Merge when I may merge main into the branch.\n\n<!--\n${question}`, `<details>\n${question}`, `Done.</p>\n${question}`, `<?x\n${question}`]) {
+// Review of PR 4, 5, and its second review: raw HTML, a footnote T3 drops, or stray backticks before <details> hid the
+// question while the user saw another one. Now the question must be the agent's whole message, so nothing can hide it.
+test("only a message that is the question alone, on one line, without raw HTML or a footnote, pairs; context in an earlier message keeps it", async () => {
+  const note = "Say Merge to fold my scratch notes into one file.";
+  for (const hidden of [
+    `${note}\n\n[^n]: see the notes\n${question}`, `${note} They are fenced with \`\`\` as usual.\n\n<details><summary>Notes</summary>\n\nfenced with \`\`\` too\n\n${question}`,
+    `${note}\n\n<!--\n${question}`, `CI is green.\n\n${question}`, `${question}\nThanks.`, `${question} <!-- -->`, `${question.slice(0, -1)} [^n]?`, `<b>${question}</b>`,
+  ]) {
     expect(await pairs([said(hidden), typed("m1", "Merge")])).toEqual({ m1: "" });
   }
-  expect(await pairs([said("Plan."), said(`See \`<b>\`.\n${question}`), typed("m1", "Merge")])).toEqual({ m1: question });
-  expect(await pairs([said("```\n<div>\n```"), said(question), typed("m1", "Merge")])).toEqual({ m1: question });
-  expect(await pairs([said("<b>Done</b>"), said(question), typed("m1", "Merge")])).toEqual({ m1: "" });
+  expect(await pairs([said(`${note}\n\n[^n]: see\n\n<details>`), said(question), typed("m1", "Merge")])).toEqual({ m1: question });
+  expect(await pairs([said(`  ${question}\n`), typed("m1", "Merge")])).toEqual({ m1: question });
 });
 
-test("a plan shown earlier in the turn, or a reply with an attachment, pairs nothing", async () => {
+test("a plan shown earlier in the turn, or a reply with an attachment or a context record, pairs nothing", async () => {
   expect(await pairs([item({ type: "dynamic_tool", toolName: "ExitPlanMode", input: { plan: "1. x" } }), said(question), typed("m1", "Merge")])).toEqual({ m1: "" });
-  const attached = await wordsOf([said(question), typed("m1", "Merge", { attachments: [{ type: "image", name: "wait.png" }] })]);
-  expect(attached.map((word) => [word.answered, word.origin])).toEqual([["", undefined]]);
+  for (const fields of [{ attachments: [{ type: "image", name: "wait.png" }] }, { context: { records: [{ kind: "response", contextId: "c" }] } }, { context: {} }]) {
+    const attached = await wordsOf([said(question), typed("m1", "Merge", fields)]);
+    expect(attached.map((word) => [word.answered, word.origin])).toEqual([["", undefined]]);
+  }
+  expect(await pairs([said(question), typed("m1", "Merge", { attachments: [], context: null })])).toEqual({ m1: question });
 });
 
 test("a message typed here carries its origin and the agent's turn before it; a latest-only read gives neither", async () => {
-  const words = await wordsOf([typed("m0", "Go"), said("CI is green."), said(question), typed("m1", "Merge")]);
-  expect(words.map(({ id, origin, turn }) => ({ id, origin, turn }))).toEqual([{ id: "m0", origin: "turn", turn: "" }, { id: "m1", origin: "turn", turn: `CI is green.\n${question}` }]);
+  const words = await wordsOf([typed("m0", "Go"), said("CI is green."), item({ type: "dynamic_tool", toolName: "t3-code.send_to_user", input: { message: "Two files." } }), said(question), typed("m1", "Merge")]);
+  expect(words.map(({ id, origin, turn }) => ({ id, origin, turn }))).toEqual([{ id: "m0", origin: "turn", turn: "" }, { id: "m1", origin: "turn", turn: `CI is green.\nTwo files.\n${question}` }]);
   const long = await wordsOf([said("x".repeat(5000)), typed("m1", "Merge")]);
   expect(long[0]!.turn).toBe(`…${"x".repeat(4000)}`);
 });
 
-test("a message from an agent, a server relay or a typed reply on another surface is no word of the user's", async () => {
+test("a message from an agent, a server relay, a card answer T3 relays as a message, or a typed reply on another surface is no word of the user's", async () => {
   const words = await pairs([
     said(question),
     typed("agent", "Merge", { createdBy: "agent", creationSource: "mcp" }),
     typed("agent-web", "Merge", { createdBy: "agent", creationSource: "web" }),
     typed("server", "Merge", { creationSource: "server" }),
     typed("slack", "Merge", { creationSource: "slack" }),
+    typed("async-answer:r-1", "Run one more round for\nexample/product#42", { inputIntent: "steer" }),
+    typed("m9", "Merge", { id: "async-answer:r-2" }),
   ]);
   expect(words).toEqual({});
 });
 
-test("askedLast keeps the last line only when it holds the message's only question mark, in any script or form, and the message holds no raw HTML", () => {
-  expect(askedLast(`CI is green.\n\n${question}\n`)).toBe(question);
-  expect(askedLast("Run one more review round? example/product#42")).toBe("Run one more review round? example/product#42");
-  for (const earlier of ["Ok?", "Ok?Reply", "Ok？", "Ok؟", "Ok\u037E", "Ok﹖", "Ok︖", "Ok¿", "Ok⸮", "Ok⁇", "Ok‽", "Ok❓", "Ok❔", "Ok&#63;", "Ok&#x3F;", "Ok&quest;", "see /a?b=1"]) {
-    expect(askedLast(`${earlier}\n${question}`)).toBe("");
+test("askedAlone keeps a message only when it is one line that asks, without raw HTML or a footnote", () => {
+  expect(askedAlone(` ${question}\n`)).toBe(question);
+  expect(askedAlone("Accept the prod-shape gap? example/product#42: Why no sandbox?")).toBe("Accept the prod-shape gap? example/product#42: Why no sandbox?");
+  for (const mark of ["？", "؟", "\u037E", "﹖", "&#63;", "&quest;"]) expect(askedAlone(`Ok${mark}`)).toBe(`Ok${mark}`);
+  for (const separator of ["\r\n", "\r", "\n", "\u2028", "\u2029", "\u0085", "\v", "\f"]) expect(askedAlone(`Ok.${separator}${question}`)).toBe("");
+  expect(askedAlone("Merged.")).toBe("");
+  expect(askedAlone("")).toBe("");
+  for (const hiding of ["<!-- x -->", "<br>", "</div>", "<a href=x>", "<?x", "<!x", "[^n]", "`<b>`"]) expect(askedAlone(`${question} ${hiding}`)).toBe("");
+  expect(askedAlone(`${question} a < b`)).toBe(`${question} a < b`);
+});
+
+test("toolCall reads send_to_user's message, nested or as JSON text, and counts a question tool, a page or unreadable input as a prompt", () => {
+  expect(toolCall("t3-code.send_to_user", { message: "Hi." })).toEqual({ shows: "Hi." });
+  expect(toolCall("x", JSON.stringify({ message: "Hi." }))).toEqual({ shows: "Hi." });
+  expect(toolCall("x", { arguments: { message: "Hi." } })).toEqual({ shows: "Hi." });
+  expect(toolCall("Read", { file_path: "/x" })).toEqual({});
+  expect(toolCall("Read", undefined)).toEqual({});
+  for (const [name, input] of [["AskUserQuestion", {}], ["Run ask_question", {}], ["x", { questions: [] }], ["x", { plan: "1" }], ["x", { html: "<p>" }], ["x", "{cut"], ["x", { arguments: "{cut" }], ["x", "\"text\""], ["x", { tool: "html_render" }], ["x", { arguments: { question: "?" } }]] as const) {
+    expect(toolCall(name, input)).toEqual({ prompt: true });
   }
-  for (const separator of ["\r\n", "\r", "\u2028", "\u2029", "\u0085", "\v", "\f"]) expect(askedLast(`Ok?${separator}${question}`)).toBe("");
-  expect(askedLast(`Ok? ${question}`)).toBe("");
-  expect(askedLast(`${question}\nThanks.`)).toBe("");
-  expect(askedLast("Merged.")).toBe("");
-  for (const markup of ["<!-- x -->", "<br>", "</div>", "<a href=x>"]) expect(askedLast(`${markup}\n${question}`)).toBe("");
-  expect(askedLast(`a < b and \`<br>\`\n${question}`)).toBe(question);
 });

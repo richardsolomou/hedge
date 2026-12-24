@@ -1,4 +1,4 @@
-import { answeredCap, askedLast } from "../../base/lib/t3/index.ts";
+import { answeredCap } from "../../base/lib/t3/index.ts";
 import { normalized, prLink, refText, type PrRef } from "./decision-ledger.ts";
 
 export const cardLabel = (ref: PrRef) => /_.*_/.test(ref.repository) && /(?<![a-z0-9])_|_(?![a-z0-9])/i.test(ref.repository)
@@ -67,12 +67,6 @@ export const isRoundCardFor = (question: string, ref: PrRef, typed = false) => r
 
 /** The gap kind of the question a typed reply may accept: Hedge's own "Accept the <kind> gap? <owner/repo#n>: <reason>". */
 export const typedGapKinds = (question: string, ref: PrRef) => typedGapGrammar.exec(onlyThisPr(question, ref))?.[1]?.split(" and ");
-
-/** Whether a typed reply's question is one of Hedge's questions for this one PR: a merge, gap, round or level question. */
-export const asksHedgeQuestion = (message: string, ref: PrRef) => {
-  const question = askedLast(message);
-  return question !== "" && (mergeCardIn(question, ref) !== undefined || typedGapKinds(question, ref) !== undefined || isRoundCardFor(question, ref, true) || levelCardIn(question, ref) !== undefined);
-};
 
 /** A typed reply with ASCII capitals in lower case, single spaces and without one final "." or "!". Only A-Z fold, so a sign such as the Kelvin K never turns into a letter. */
 export function typedWords(text: string): string {

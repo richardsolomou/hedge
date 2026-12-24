@@ -1,7 +1,7 @@
 import { closeSync, existsSync, openSync, statSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
-import { askGap, lastFinishedRound, gapCardRef, levelLockDirectory, pinnedLevel, pullRequestDirectory, savedFindings, summaryGaps, authorOf, ciRunningCode, readDecisions, finishReview, requireClosingMode, listStanding, panelCommit, proofDirectory, readJson, readOwed, recordGap, recordGapCommand, recordStanding, requireRoundChoice, requireNone, requireProofs, requireReservation, respondToReview, reuseProof, reviewDirectory, reviewLabel, reviewNames, reviewRecords, reviewRoots, roundId, saveProof, startReview, storeCapturedFindings, unfinishedReview, writeJson, markRecorded, readReservation, recordReceipt, roundDirectories, unrecordedElsewhere, recordFailure, recordMalformed, dropFinalRead, droppedFinalReads, type Reservation, type CapturedBy, type ProofIdentity, type GapProof, type ProofSummary } from "./proof.ts";
+import { askGap, lastFinishedRound, typeTheAnswer, gapCardRef, levelLockDirectory, pinnedLevel, pullRequestDirectory, savedFindings, summaryGaps, authorOf, ciRunningCode, readDecisions, finishReview, requireClosingMode, listStanding, panelCommit, proofDirectory, readJson, readOwed, recordGap, recordGapCommand, recordStanding, requireRoundChoice, requireNone, requireProofs, requireReservation, respondToReview, reuseProof, reviewDirectory, reviewLabel, reviewNames, reviewRecords, reviewRoots, roundId, saveProof, startReview, storeCapturedFindings, unfinishedReview, writeJson, markRecorded, readReservation, recordReceipt, roundDirectories, unrecordedElsewhere, recordFailure, recordMalformed, dropFinalRead, droppedFinalReads, type Reservation, type CapturedBy, type ProofIdentity, type GapProof, type ProofSummary } from "./proof.ts";
 import { answerNumbers, earlierAnswers, triageRule, type FinishedRead } from "./proof-findings.ts";
 import { ledgerRoot, type PullHead } from "./proof-store.ts";
 import { AnswerTaken, appendHeard, appendOnce, decideAlone, hearUser, ledgerHolds, ledgerOf, modesOf } from "./decision-cli.ts";
@@ -101,8 +101,8 @@ every mode, a request for the round, such as "run one more round for <owner/repo
 <owner/repo>#<n>" or "run one more review round on <PR URL>". It may give the PR by its number alone, as in "run one
 more round for #4197", only in a message that started a turn after the PR's last finished round, and only for the
 repository of this checkout. In mode supervised only, "yes" or "run one more round" typed right after your message
-whose last line is "Run one more review round? <owner/repo>#<n>", with the reason on a line above it and no other
-question mark in your turn. In mode auto or full, no typed reply counts after your turn holds the round question,
+that is "Run one more review round? <owner/repo>#<n>" alone, on one line, with the reason sent before it with
+send_to_user or an earlier message and no other question mark in your turn. In mode auto or full, no typed reply counts after your turn holds the round question,
 however it is worded; the mode is the looser of this thread's and the --thread one's. Quote their words as typed.
 --thread names the T3 thread where they answered and defaults to this one (T3CODE_THREAD_ID). A refusal, a quoted or
 relayed message, a message with an attachment or from another machine or thread, a message in a thread that Slack
@@ -406,7 +406,9 @@ full with your reason as a 🤖 decision, and the set level wins until another i
 changes the derived level: ask "Which review level does <owner/repo>#<n> get?" with your question tool once the draft PR exists, then pass the id
 of their answer with --message, and --thread when they answered in another thread. Use owner/repo#n in plain text or as
 the label of its GitHub link. For names with two or more underscores, put the label in backticks. You can also ask "What review level should <owner/repo>#<n> get?". The level applies
-to the whole PR. To show the head, end the question with "get for the whole PR (current head <full SHA>)?".
+to the whole PR. To show the head, end the question with "get for the whole PR (current head <full SHA>)?". A typed
+level counts only right after your message that is one of those two "Which review level does" questions alone, word
+for word: send any context first with send_to_user or an earlier message.
 Hedge checks the head on GitHub and records the level as a 👤 decision. A level the user set uses the same
 budget rules and exceptions as hedge proof review --help describes. It never grades an ungraded PR.
 ${dangerHelp}
@@ -1031,7 +1033,7 @@ async function levelDecision(head: ProofIdentity, level: Level, before: Level, o
     if (namedHead && namedHead !== readPullRequest(head, context.run).head) throw new Error(`The head changed since the level card named ${namedHead}. Ask "${levelPrompt(head)}" again`);
     return { ...heard, question: levelQuestion(head), answer: `${heard.at.slice(0, 10)} "${level}"` };
   }
-  if ((await context.modes(head.repository)).mode === "supervised") throw new Error(`${refText(head)}: the thread runs in mode supervised (hedge mode show), where the user sets the level. Ask "${levelPrompt(head)}" with your question tool, with the options low, medium and high, then run hedge proof level set <their level> --message <id> with the id of their answer`);
+  if ((await context.modes(head.repository)).mode === "supervised") throw new Error(`${refText(head)}: the thread runs in mode supervised (hedge mode show), where the user sets the level. Ask "${levelPrompt(head)}" with your question tool, with the options low, medium and high, then run hedge proof level set <their level> --message <id> with the id of their answer. ${typeTheAnswer}`);
   return decideAlone({ class: "review", prs: [head], question: levelQuestion(head), answer: level, rejected: `Keep ${before}`, reason: required(options, "--reason", "level") }, context, ledger);
 }
 

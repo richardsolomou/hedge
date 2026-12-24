@@ -81,10 +81,10 @@ test("a typed yes never counts as the merge word, and a typed Merge counts only 
   const question = `Merge ${link} at ${head}?`;
   pr.say("Merge", `${question}\nCI is green.`);
   await expect(recordMerge(pr, "--words", `2026-10-25 "Merge"`)).rejects.toThrow("comes right after no question of Hedge's");
-  pr.say("yes", `CI is green.\n${question}`);
+  pr.say("yes", question);
   await expect(recordMerge(pr, "--words", `2026-10-25 "yes"`)).rejects.toThrow(`The user typed "yes", not "Merge" or "Keep it open"`);
   expect(await hooks(pr, head).merges()).toBe(false);
-  pr.say("Merge", `CI is green.\n${question}`);
+  pr.say("Merge", question);
   await recordMerge(pr, "--words", `2026-10-25 "Merge"`);
   expect(await hooks(pr, head).merges()).toBe(true);
 });
@@ -101,8 +101,12 @@ test("the level card counts with a Markdown link, not with context in its questi
   expect((await pr.hedge("level", "set", "medium", "--message", "request-2:0")).output).toContain("Review level: medium (set by 👤");
   pr.say("high", `Which review level does ${link} get? It touches the merge gate.`, "message-2");
   await expect(pr.hedge("level", "set", "high", "--message", "message-2")).rejects.toThrow("not the level card");
-  pr.say("High.", `It touches the merge gate.\nWhich review level does ${link} get?`, "message-3");
-  expect((await pr.hedge("level", "set", "high", "--message", "message-3")).output).toContain("Review level: high (set by 👤");
+  pr.say("high", `It touches the merge gate.\nWhich review level does ${ref} get?`, "message-3");
+  await expect(pr.hedge("level", "set", "high", "--message", "message-3")).rejects.toThrow("not the level card");
+  pr.say("high", `Which review level does ${link} get?`, "message-4");
+  await expect(pr.hedge("level", "set", "high", "--message", "message-4")).rejects.toThrow(`A typed level counts only right after your message that is "Which review level does ${ref} get?" alone`);
+  pr.say("High.", `Which review level does ${ref} get?`, "message-5");
+  expect((await pr.hedge("level", "set", "high", "--message", "message-5")).output).toContain("Review level: high (set by 👤");
 });
 
 function printedCard(output: string) {
@@ -210,7 +214,7 @@ test("the help of hedge decision, review and gate says when a typed message coun
   const pr = await checkout();
   const help = async (run: Promise<{ output: string }>) => (await run).output.replace(/\s+/g, " ");
   const decision = await help(pr.decide("--help"));
-  expect(decision).toContain("A message the user typed in the T3 app counts only for a merge card, an accepted proof gap, a review round (hedge proof review --help) and a review level, and only when it starts a turn right after your message whose last line is Hedge's question");
+  expect(decision).toContain("A message the user typed in the T3 app counts only for a merge card, an accepted proof gap, a review round (hedge proof review --help) and a review level, and only when it starts a turn right after your message that is Hedge's question alone: one line, word for word as Hedge printed it, without raw HTML or a footnote. Send any context first, with send_to_user or an earlier message");
   expect(decision).toContain(`"Accept the gap" or "yes" for the question hedge proof gap printed, "Accept the <kind> gap? <owner/repo>#<n>: <reason>", word for word with the gap's current reason`);
   expect(decision).toContain("(#n, repo#n, owner/repo#n, a Markdown link or its URL)");
   expect(decision).toContain("records --condition '<full head sha>: merge card' itself when you leave it out");

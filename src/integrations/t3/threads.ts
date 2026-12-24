@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { readLinkedItemText, readLinkedMessages, type LinkedTimelineItem } from "./environments.ts";
 import { t3StatePath, t3UserData } from "./server.ts";
 import type { T3Client, T3HttpClient } from "./session.ts";
-import { asksUser, pairTypedReplies, turnsBefore } from "./typed-reply.ts";
+import { pairTypedReplies, toolCall, turnsBefore } from "./typed-reply.ts";
 
 export type PullRequestWatch = { headSha?: string; passed?: boolean; checksPending?: boolean; failedChecks?: string[]; passedChecks?: string[]; owedChecks?: string[]; awaitingApproval?: string[]; until?: string };
 export type ShellPullRequest = { repository: string; number: number; url: string; source?: string; snapshot?: { state?: string; headBranch?: string } | null; watch?: PullRequestWatch | null };
@@ -35,7 +35,7 @@ export type TurnItem = {
     id?: string; type: string; createdBy?: string; creationSource?: string; messageId?: string; text?: string;
     startedAt: string; completedAt?: string | null; updatedAt?: string | null; requestId?: string;
     questions?: Question[]; questionAnswer?: QuestionAnswer; allowCustomAnswer?: boolean; input?: unknown;
-    inputIntent?: string; attachments?: unknown[];
+    inputIntent?: string; attachments?: unknown[]; context?: { records?: unknown } | null; toolName?: string;
   };
   visibility?: string;
 };
@@ -129,7 +129,9 @@ export async function readTurnItems(client: Pick<T3HttpClient, "get">, threadId:
 export const answeredCap = 1000;
 // The end of an agent's turn, with "…" in front when it was longer than the cap.
 const tail = (text: string) => text.length > answeredCap * 4 ? `…${text.slice(-answeredCap * 4)}` : text;
-const typedByUser = (item: TurnItem["item"]) => item.type === "user_message" && item.createdBy === "user" && ["web", "mobile"].includes(item.creationSource ?? "");
+// T3 relays a card answered while no turn runs as a user message with the id async-answer:<request>: the card's words, not typed ones.
+const relaysCardAnswer = (id: string | undefined) => id?.startsWith("async-answer:") === true;
+const typedByUser = (item: TurnItem["item"]) => item.type === "user_message" && item.createdBy === "user" && ["web", "mobile"].includes(item.creationSource ?? "") && !relaysCardAnswer(item.messageId) && !relaysCardAnswer(item.id);
 
 function resolveAnswerText(questions: Question[] | undefined, questionId: string, answer: string | string[]): string {
   const options = questions?.find((question) => question.id === questionId)?.options;
@@ -149,13 +151,19 @@ export async function readThreadWords(client: T3HttpClient, value: string, state
   const own = (turn: TurnItem) => turn.visibility === undefined || turn.visibility === "local";
   const words: ThreadWord[] = [];
   // Typed here: in this thread's own items, on this machine (not in a thread moved here from a linked machine), with nothing
-  // attached, in a read that saw the whole turn.
-  const typedHere = ({ item, visibility }: TurnItem) => !latestOnly && typedByUser(item) && Boolean(item.text) && visibility === "local" && !movedHere && !item.attachments?.length;
-  const pairItems = items.map((turn) => ({
-    type: turn.item.type, text: turn.item.text, typed: typedHere(turn), opensTurn: turn.item.inputIntent === "turn_start",
-    userWord: typedByUser(turn.item) || Object.keys(answerOf(turn.item)?.answers ?? {}).length > 0,
-    prompt: turn.visibility !== "local" || (turn.item.type === "user_input_request" && !answerOf(turn.item)) || (turn.item.type === "dynamic_tool" && asksUser(turn.item.input)),
-  }));
+  // attached, in a read that saw the whole turn. Context records, such as a reply to one of the agent's earlier messages,
+  // count as attached.
+  const nothingAttached = ({ attachments, context }: TurnItem["item"]) => !attachments?.length && (context === undefined || context === null || (Array.isArray(context.records) && context.records.length === 0));
+  const typedHere = ({ item, visibility }: TurnItem) => !latestOnly && typedByUser(item) && Boolean(item.text) && visibility === "local" && !movedHere && nothingAttached(item);
+  const pairItems = items.map((turn) => {
+    const tool = turn.item.type === "dynamic_tool" ? toolCall(turn.item.toolName, turn.item.input) : {};
+    return {
+      type: turn.item.type, text: turn.item.text, typed: typedHere(turn), opensTurn: turn.item.inputIntent === "turn_start",
+      userWord: typedByUser(turn.item) || Object.keys(answerOf(turn.item)?.answers ?? {}).length > 0,
+      prompt: turn.visibility !== "local" || (turn.item.type === "user_input_request" && !answerOf(turn.item)) || tool.prompt === true,
+      shows: tool.shows,
+    };
+  });
   const asked = pairTypedReplies(pairItems, !latestOnly);
   const turns = turnsBefore(pairItems);
   for (const [index, turn] of items.entries()) {
@@ -245,7 +253,7 @@ export async function readLinkedThreadWords(client: Pick<T3HttpClient, "callTool
   return words;
 }
 
-const typedByUserRemotely = (item: LinkedTimelineItem) => item.type === "user_message" && item.createdBy === "user" && ["web", "mobile"].includes(item.creationSource ?? "");
+const typedByUserRemotely = (item: LinkedTimelineItem) => item.type === "user_message" && item.createdBy === "user" && ["web", "mobile"].includes(item.creationSource ?? "") && !relaysCardAnswer(item.itemId);
 
 const clientCommand = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 

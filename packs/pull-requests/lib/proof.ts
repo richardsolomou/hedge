@@ -261,7 +261,7 @@ const paidConflictRead = (stoppedAt: string) => `HEAD holds a merge of the base 
 const fixesUnread = (limits: ReadLimits, latest: string): Stop => ({ lead: `${budgetLead(limits)}, and no read checks the production changes since ${short(latest)}.`, next: `${revertSince(latest)} When a merge of the base holds them, such as a conflict resolution, a revert cannot reach them, and the PR stays held until a read checks them. ${knownIssuesStep}` });
 const roundSpent = (limits: ReadLimits): Stop => ({ lead: `${budgetLead(limits)}.`, next: `No Known issues item stands in for an unreviewed production change; revert only unread production commits. ${knownIssuesStep}` });
 const roundCard = (identity: ProofIdentity, lead: string) => `Question: "${roundQuestion} ${cardLabel(identity)}: ${lead}" Options: "${runOption}", "${stopOption}". When they choose "${runOption}", run this command again with --override '<date> "<their full option label>"' (such as '${runOption}', including " (Recommended)" if present).`;
-const askUser = (identity: ProofIdentity, { lead, next }: Stop) => `${lead} Stop here, or ask the user for one --override read instead of closing and recreating the PR. ${roundCard(identity, lead)} When they choose "${stopOption}": ${next}`;
+const askUser = (identity: ProofIdentity, { lead, next }: Stop) => `${lead} Stop here, or ask the user for one --override read instead of closing and recreating the PR. ${roundCard(identity, lead)} To let the user type the answer, send the reason first with send_to_user or an earlier message, and end the turn with "${roundQuestion} ${cardLabel(identity)}" alone. When they choose "${stopOption}": ${next}`;
 const capReached = (identity: ProofIdentity, { lead, next }: Stop, mode: Mode) => `${lead} No agent read runs past the cap in mode ${mode} (hedge mode show). ${next} Do not ask the user for another round: a refusal at the cap is a stop, and an open blocker holds the merge. Only the user's --override runs one: when the user asks for it, confirm it with your question tool. ${roundCard(identity, lead)}`;
 const endWithoutUser = `When a blocker stays open, end the PR without the user: close it with a comment that names each open blocker, keep its branch, and file a follow-up issue that links both and says the work goes on by reopening this PR, never by a new one. Name the closed PR in the final report. Ask the user nothing: no round card, no override card, no question.`;
 export const closingStop = (mode: "auto" | "full") => mode === "full" ? endWithoutUser : "Hold the PR and report the blocker. Do not ask for another round.";
@@ -589,6 +589,9 @@ export async function usedAnswer(home: string, answer: HeardAnswer) {
   return recorded && usedOn(recorded.where);
 }
 
+/** The one sentence Hedge adds where it prints a question the user may answer by typing. */
+export const typeTheAnswer = "To let the user type the answer, send the context first with send_to_user or an earlier message, and end the turn with the question alone.";
+
 export const acceptGapOption = "Accept the gap";
 export const keepGapOption = "Keep the gap open";
 const gapLead = (identity: ProofIdentity, kind: string) => `Accept the ${kind} gap? ${identity.repository}#${identity.pr}:`;
@@ -598,7 +601,7 @@ export const recordGapCommand = (identity: ProofIdentity, kind: string) => `hedg
 
 export function askGap(identity: ProofIdentity, kind: string, reason: string, autonomy: Autonomy) {
   if (autonomy === "end") return `Decide the gap yourself: run hedge decision record --mark 🤖 --class proof-gap --kind ${kind} --pr ${identity.repository}#${identity.pr} --question ${shellQuoted(gapQuestion(identity, kind, reason))} --answer ${shellQuoted(acceptGapOption)} --rejected ${shellQuoted(keepGapOption)} --reason '<your reason>'. Keep the gap open while the proof can still run. It lands in the ledger as a 🤖 proof-gap decision, and ${endTableNote}.`;
-  return `Ask the user with your question tool. Question: "${gapQuestion(identity, kind, reason)}" Options: "${acceptGapOption}", "${keepGapOption}". When they choose "${acceptGapOption}", run ${recordGapCommand(identity, kind)}`;
+  return `Ask the user with your question tool. Question: "${gapQuestion(identity, kind, reason)}" Options: "${acceptGapOption}", "${keepGapOption}". When they choose "${acceptGapOption}", run ${recordGapCommand(identity, kind)}. ${typeTheAnswer}`;
 }
 
 const lower = (texts: string[]) => texts.map((text) => text.toLowerCase());
@@ -633,7 +636,7 @@ function typedRoundChoice(answer: HeardAnswer, ref: PrRef, mode: Mode, ask: stri
     }
     return { question: `${roundQuestion} ${refText(ref)}`, answer: runOption };
   }
-  if (!isRoundCardFor(answer.answered, ref, true)) throw new Error(`"${answer.words}" is a message the user typed. It counts only as a request for the round, such as "run one more round for ${refText(ref)}", or, in mode supervised, right after your message whose last line is "${roundQuestion} ${cardLabel(ref)}", with the reason on a line above it. ${ask}`);
+  if (answer.answered !== `${roundQuestion} ${cardLabel(ref)}`) throw new Error(`"${answer.words}" is a message the user typed. It counts only as a request for the round, such as "run one more round for ${refText(ref)}", or, in mode supervised, right after your message that is "${roundQuestion} ${cardLabel(ref)}" alone, with the reason sent before it with send_to_user or an earlier message. ${ask}`);
   if (typedChoice(answer.words, [runOption], "yes") === undefined) throw new Error(`The user typed "${answer.words}", not "${runOption}". Stop the review loop`);
   return { answer: runOption };
 }
