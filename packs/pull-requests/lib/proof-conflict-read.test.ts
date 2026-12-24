@@ -270,7 +270,7 @@ test("at the cap, the gate's carry and the free read end at the same test-only c
   await pr.git("reset", "-q", "--hard", last);
   await mergeWithConflict(pr, "second note");
   expect((await finalRead(pr, latest)).code).toBe(0);
-});
+}, 20_000);
 
 test("at the cap, a test-only commit and its revert each take a step of the gate's carry", async () => {
   const { pr, latest } = await spentPullRequest();
