@@ -213,14 +213,21 @@ test("the round question check applies when the thread --thread names runs auto 
   hear(pr, [typed(request)], thread, "thread-2");
   expect((await override(pr, head, request, "--thread", "thread-2")).code).toBe(0);
 
-  const other = await atCap("supervised");
-  // This thread's mode comes from its own grant; only the mode of thread-2 needs the T3 thread list.
-  other.pr.t3.threads = async () => { throw new Error("T3 is down"); };
-  hear(other.pr, [typed(request)], thread, "thread-2");
-  const unreadable = await override(other.pr, other.head, request, "--thread", "thread-2");
-  expect(unreadable.code).toBe(1);
-  expect(unreadable.output).toStartWith("No mode: the T3 lineage of thread thread-2 could not be read (T3 is down)");
-  expect(started(other.pr)).toBe(false);
+  const full = await atCap("full");
+  full.pr.env.T3CODE_THREAD_ID = "thread-2"; inMode(full.pr, "supervised"); full.pr.env.T3CODE_THREAD_ID = "thread-1";
+  full.pr.t3.threads = both;
+  hear(full.pr, [said(question), typed(request)], thread, "thread-2");
+  expect((await override(full.pr, full.head, request, "--thread", "thread-2")).output).toContain("in mode full, where you never ask for a round");
+
+  for (const mode of ["supervised", "full"] as const) {
+    const other = await atCap(mode);
+    // This thread's mode comes from its own grant; only the mode of thread-2 needs the T3 thread list.
+    other.pr.t3.threads = async () => { throw new Error("T3 is down"); };
+    hear(other.pr, [typed(request)], thread, "thread-2");
+    const unreadable = await override(other.pr, other.head, request, "--thread", "thread-2");
+    expect([mode, unreadable.code, started(other.pr)]).toEqual([mode, 1, false]);
+    expect(unreadable.output).toStartWith("No mode: the T3 lineage of thread thread-2 could not be read (T3 is down)");
+  }
 }, 120_000);
 
 test("a typed reply that is not the request does not count, even right after the agent asked the round question in prose", async () => {
