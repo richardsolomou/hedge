@@ -49,4 +49,6 @@ When every pull request of a stack is ready, bring them together: one merge card
 
 Above the card, name the decisions a reader would question, each gap you accepted and each known issue. Build an explainer only when the user asks for one. Copy each pull request's question exactly as the merge gate's refusal prints it: `Merge [<owner/repo>#<n>](<pull request URL>) at <full head SHA>?`, plus each held decision it names. The record refuses any other text.
 
+When the user already typed a merge command, such as `merge` or `ship it`, record it as **Merging** in the PR guide says and ask no card for that pull request, unless you accepted a gap on it.
+
 A pull request with a gap you accepted gets its own question on the card, as the merge gate's refusal names it. The user's "Merge" is the merge word for that pull request at that head. Record the answer, "Merge" or "Keep it open", with `hedge decision record --mark 👤 --class merge`; on "Merge" only, merge in the same turn and roll out with `rollout`. A push after the answer needs a new card. When you learn that the user merged a pull request outside the card, watch its deploy with `rollout` from its Deploy step, and change no flag.

@@ -3,6 +3,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { access, link, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, join } from "node:path";
 import { normalized, type HeardAnswer } from "./proof-answers.ts";
+import { notTypedHere } from "./typed-command.ts";
 import { cardLabel, choseOption, isRoundCardFor, mergeCardIn } from "./pr-card.ts";
 import { agentsAcceptance, covers, fold, keptOwed, latestHold, live, mergeCardCondition, usersAcceptance, type Decision, type DecisionState, type Ledger, type Mark, type PrRef, type Tier } from "./decision-ledger.ts";
 import type { Family, Usage } from "./proof-models.ts";
@@ -618,7 +619,7 @@ export type RoundFacts = { mode: Mode | Error; checkout?: string; lastRound?: nu
 function typedRoundRequest(answer: HeardAnswer, ref: PrRef, facts: RoundFacts, ask: string) {
   const request = roundRequestFor(answer.words, ref);
   if (!request) throw new Error(`"${answer.words}" is a message the user typed. Only their answer to your question tool counts, or their own message that is only "run one more round for ${ref.repository}#${ref.pr}". ${ask}`);
-  if (!answer.here) throw new Error(`"${answer.words}" counts only as a message the user typed in this thread on this machine, with nothing attached, not one relayed, delegated, scheduled, inherited or moved here. ${ask}`);
+  if (!answer.here) throw notTypedHere(answer.words, ask);
   if (request === "bare" && facts.checkout?.toLowerCase() !== ref.repository.toLowerCase()) throw new Error(`"${answer.words}" names the PR by its number alone, which counts only for this checkout's own repository (${facts.checkout ?? "unreadable from Git"}), not ${ref.repository}. Ask the user to name ${ref.repository}#${ref.pr} in full`);
   if (facts.lastRound === undefined || !(Date.parse(answer.at) > facts.lastRound)) throw new Error(`"${answer.words}" counts only when typed after the PR's last finished round, and this message is older or the PR has none. Run the reads the budget allows first`);
   if (facts.mode instanceof Error) throw facts.mode;

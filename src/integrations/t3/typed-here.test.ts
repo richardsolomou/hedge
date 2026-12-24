@@ -24,7 +24,24 @@ test("a message of a captured T3 thread is typed here; inherited, synthetic, att
   expect(await here([typed({}, { visibility: "inherited" })])).toEqual([["typed", false]]);
   expect(await here([typed({}, { visibility: "synthetic" })])).toEqual([["typed", false]]);
   expect(await here([typed({ attachments: [{ type: "file", name: "plan.md" }] })])).toEqual([["typed", false]]);
-  expect(await here([typed()], { ...captured.thread, linkOrigin: { sessionId: "s", label: "laptop" } })).toEqual([["typed", false]]);
+  const linkOrigin = { sessionId: "s", label: "laptop" };
+  expect(await here([typed()], { ...captured.thread, id: "mcp:launch:1", linkOrigin })).toEqual([["typed", true]]);
+  for (const id of ["thread:import:1", undefined]) expect([id, await here([typed()], { ...captured.thread, id, linkOrigin })]).toEqual([id, [["typed", false]]]);
   expect(await here([typed()], null)).toEqual([["typed", false]]);
   expect(await here([typed({ creationSource: "server" })])).toEqual([]);
+});
+
+test("a captured message typed right after the agent's finished reply carries that whole reply; an unfinished one, a queued message or a message in between does not", async () => {
+  const [first] = captured.visibleTurnItems;
+  const reply = captured.visibleTurnItems.find(({ item }) => item.type === "assistant_message")!;
+  const later = new Date(Date.parse(reply.item.completedAt!) + 1000).toISOString();
+  const next = (change: Partial<TurnItem["item"]> = {}): TurnItem => ({ ...first!, item: { ...first!.item, text: "merge", startedAt: later, updatedAt: later, ...change } });
+  const after = async (...items: TurnItem[]) => (await wordsOf(items, captured.thread)).at(-1)!.after;
+  expect(reply.item.text).toBeString();
+  expect(await after(reply, next())).toBe(reply.item.text!);
+  expect(await after(reply, next({ inputIntent: "steer" }))).toBe(reply.item.text!);
+  expect(await after(reply, next({ inputIntent: "queued_turn" }))).toBeUndefined();
+  expect(await after({ ...reply, item: { ...reply.item, completedAt: null } }, next())).toBeUndefined();
+  expect(await after(reply, next({ text: "wait" }), next())).toBeUndefined();
+  expect(await after(next())).toBeUndefined();
 });

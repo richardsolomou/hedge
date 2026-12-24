@@ -86,7 +86,7 @@ test("only a message the user typed in this thread on this machine counts: never
     ["attached context", [typed(request, { context: { records: [{ kind: "response" }] } })]],
     ["a card answer relayed as a message", [typed(request, { messageId: "async-answer:r-1" })]],
     ["no message id", [typed(request, { messageId: undefined })]],
-    ["a thread moved here from another machine", [typed(request)], { ...thread, linkOrigin: { sessionId: "s" } }],
+    ["a thread moved here from another machine", [typed(request)], { ...thread, id: "thread:import:1", linkOrigin: { sessionId: "s" } }],
     ["no thread in the projection", [typed(request)], null],
   ];
   for (const [label, items, projectionThread] of refused) {

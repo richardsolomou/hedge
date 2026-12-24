@@ -1,7 +1,9 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { optionalStringSetting } from "../../base/lib/settings.ts";
+import type { PrRef } from "./decision-ledger.ts";
 import type { CiResult, ProofIdentity } from "./proof.ts";
+import { pullKey, type PullState } from "./typed-command.ts";
 
 export type Run = (command: string[]) => { code: number; stdout: string; stderr: string };
 
@@ -13,6 +15,29 @@ export const runIn = (cwd: string, env: Record<string, string | undefined>): Run
     return { code: 127, stdout: "", stderr: `${command[0]}: ${(error as Error).message}` };
   }
 };
+/** The state of many numbers in one GitHub read each hundred. A repository or number that GitHub cannot show is left out. */
+export async function readPullStates(refs: PrRef[], run: Run): Promise<Map<string, PullState>> {
+  const states = new Map<string, PullState>();
+  for (let from = 0; from < refs.length; from += 100) {
+    const some = refs.slice(from, from + 100);
+    const fields = some.map(({ repository, pr }, index) => {
+      const [owner, name] = repository.split("/");
+      return `r${index}: repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) { it: issueOrPullRequest(number: ${pr}) { __typename ... on PullRequest { createdAt closedAt headRefOid } } }`;
+    });
+    // A number that does not exist makes gh exit 1 with the rest of the answer on stdout.
+    const { stdout } = run(["gh", "api", "graphql", "-f", `query={ ${fields.join(" ")} }`]);
+    let answer: { data?: Record<string, { it?: { __typename?: string; createdAt?: string; closedAt?: string | null; headRefOid?: string } | null } | null> | null; errors?: { type?: string; path?: unknown[] }[] };
+    try { answer = JSON.parse(stdout); } catch { continue; }
+    some.forEach((ref, index) => {
+      const it = answer.data?.[`r${index}`]?.it;
+      const absent = it === null && answer.errors?.some(({ type, path }) => type === "NOT_FOUND" && path?.join() === `r${index},it`);
+      if (absent || it?.__typename === "Issue") states.set(pullKey(ref), "none");
+      else if (it?.__typename === "PullRequest" && it.createdAt && it.headRefOid) states.set(pullKey(ref), { createdAt: it.createdAt, head: it.headRefOid, ...it.closedAt ? { closedAt: it.closedAt } : {} });
+    });
+  }
+  return states;
+}
+
 export type PullRequest = { title: string; body: string; draft: boolean; state: "open" | "closed" | "merged"; head: string; base: string; baseSha: string; defaultBranch?: string; createdAt?: string; mergedAt?: string; labels: string[]; branch?: string; author?: string };
 export type PullReader = () => PullRequest;
 export type CiPolicy = { base: string; draft: boolean; state: PullRequest["state"]; mergedAt?: string; defaultBranch?: string; noCi: boolean };

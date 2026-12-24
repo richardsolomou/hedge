@@ -1554,15 +1554,15 @@ const timeLimit = (ms: number, signal: AbortSignal) => new Promise<void>((resolv
 
 function gateIOOf(context: CommandContext, signal: AbortSignal, events: LedgerEvent[]): GateIO {
   const read = githubApi(context.env, signal);
-  const api = async (path: string) => {
-    const found = await read(path);
+  const api = async (path: string, ...args: string[]) => {
+    const found = await read(path, ...args);
     if (found === undefined) throw new Error(`GitHub answered 404 for ${path}`);
     return found;
   };
   return githubGateIO(context.env, context.knownThreads, api, () => Promise.resolve(events), context.home);
 }
 
-const seedOf = (pull: PullRequest): Pull => ({ head: pull.head, base: pull.base, defaultBranch: pull.defaultBranch ?? "", open: pull.state === "open", labels: pull.labels, ...pull.branch ? { branch: pull.branch } : {}, ...pull.author ? { author: pull.author } : {} });
+const seedOf = (pull: PullRequest): Pull => ({ head: pull.head, base: pull.base, defaultBranch: pull.defaultBranch ?? "", open: pull.state === "open", labels: pull.labels, ...pull.branch ? { branch: pull.branch } : {}, ...pull.author ? { author: pull.author } : {}, ...pull.createdAt ? { createdAt: pull.createdAt } : {} });
 
 async function cardGaps(head: ProofIdentity, summary: ProofSummary, context: CommandContext): Promise<OpenGap[] | undefined> {
   const open = summary.kinds.flatMap((kind) => kind.state === "gap" && !kind.accepted && kind.gap.reason && kind.gap[gapCardRef] ? [{ kind: kind.kind as string, ref: kind.gap[gapCardRef], reason: kind.gap.reason }] : []);
