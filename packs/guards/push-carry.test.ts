@@ -109,6 +109,35 @@ describe("a push to a pull request past its review budget", () => {
     expect(await refusal(pr, "git branch -f feature main && git push origin feature")).toContain(moving);
   });
 
+  test("checks the named push normally when Git reads follow it", async () => {
+    await fresh();
+    const commands = [
+      "git push -u origin HEAD:refs/heads/feature 2>&1 | tail -1; git rev-parse HEAD",
+      "git --no-pager rev-parse --verify HEAD && git push origin feature && git status --short",
+      "git push origin feature; git log --oneline -1; git diff --stat",
+    ];
+    for (const command of commands) expect(await refusal(pr, command)).toBeUndefined();
+    await pr.commit("feature.txt", "greet each member\n");
+    for (const command of commands) {
+      const denied = await refusal(pr, command);
+      expect(denied).toContain("does not carry the last read");
+      expect(denied).not.toContain(moving);
+    }
+  });
+
+  test("still refuses compound pushes whose ordering or inputs the guard cannot establish", async () => {
+    await fresh();
+    for (const command of [
+      "git push origin; git rev-parse HEAD",
+      "git push origin $BRANCH; git rev-parse HEAD",
+      "git push origin HEAD:refs/heads/feature & git status",
+      "git push origin HEAD:refs/heads/feature | git status",
+      "git push origin HEAD:refs/heads/feature; git diff --output=changes.patch",
+      "git push origin HEAD:refs/heads/feature; git fetch origin main",
+      "git -c pager.rev-parse=custom rev-parse HEAD && git push origin feature",
+    ]) expect(await refusal(pr, command)).toContain(moving);
+  });
+
   test("lets a command that moves a branch push once the last read landed in the base", async () => {
     await fresh();
     await pr.git("update-ref", "refs/remotes/origin/main", read);

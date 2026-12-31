@@ -628,8 +628,19 @@ function updatedBranches(push: Push, repo: Repo, remote: string | undefined): La
     .flatMap((spec) => spec === ":" ? matching() : tagDestinations(spec, repo, remoteBranch) ?? (updatesOnlyOtherRefs(spec, repo) ? remoteBranch(spec.slice(spec.indexOf(":") + 1)).map((branch) => ({ branch, source: spec.split(":")[0]! })) : targets({ ...push, refspecs: [spec] }, repo, remote).map(landingOf)));
 }
 
-export const runsGitBesidesPush = (command: string, cwd: string) => withDirectories(commandsIn(command), cwd)
-  .some(([call, directory]) => call.name === "git" && gitCall(call.args, directory, call.env).sub !== "push");
+const namedPush = /^git push(?: (?:-u|-q|--set-upstream|--quiet|--force-with-lease(?:=[\w./:-]+)?))* \w[\w.-]* \w[\w./-]*(?::\w[\w./-]*)?(?: 2>&1)?(?: \| tail (?:-n )?-?\d+)?$/;
+const findHead = /^git --no-pager rev-parse(?: --verify)? HEAD$/;
+const pushFollowUp = /^git (?:status(?: -sb| --short)?|rev-parse(?: --verify)? HEAD|log(?: --oneline| -\d+)*|diff(?: --stat| --name-only)?)$/;
+
+export function runsGitBesidesPush(command: string, cwd: string): boolean {
+  const steps = command.trim().split(/[ \t]*(?:&&|;|\n)[ \t\n]*/);
+  const pushAt = steps.findIndex((step) => !findHead.test(step));
+  // Reads such as status can run a configured program. Before the push,
+  // accept only a revision lookup with the pager off.
+  if (pushAt >= 0 && namedPush.test(steps[pushAt]!) && steps.slice(pushAt + 1).every((step) => pushFollowUp.test(step))) return false;
+  return withDirectories(commandsIn(command), cwd)
+    .some(([call, directory]) => call.name === "git" && gitCall(call.args, directory, call.env).sub !== "push");
+}
 
 export function pushesIn(command: string, cwd: string): Pushed[] {
   const pushes: Pushed[] = [];
