@@ -1451,11 +1451,16 @@ function touchesSharedLedger(program: string) {
   return [program, program.replace(/\\\r?\n/g, "")].some((text) => namesSharedLedger(unquotedText(text)));
 }
 
+// GNU sed can take options after its file operands. Accept only a standalone
+// print command with literal paths that cannot turn into more options.
+const sedPrint = /^sed[ \t]+-n[ \t]+(['"]?)\d+(?:,\d+)?p\1(?:[ \t]+(?:~\/)?[\w./][\w./-]*)+$/;
+
 export function ledgerCallRisk({ tool_name, tool_input, cwd = "/" }: ToolCall, home: string): string | undefined {
   if (shellTools.has(tool_name)) {
     const program = shellCommand(tool_input);
     if (!program) return unreadableReason;
     if (touchesSharedLedger(program)) return commandReason;
+    if (sedPrint.test(program.trim())) return undefined;
     try {
       const workdir = text(tool_input.workdir);
       return shellRisk(program, cwd, home)

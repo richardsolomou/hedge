@@ -400,11 +400,25 @@ describe("the Base ledger guard on shell calls", () => {
     "ls ~/.local/state/hedge/decisions",
     "cd ~/.local/state/hedge/decisions && ls",
     "cat ~/.local/state/hedge/decisions/pending.jsonl",
+    "sed -n '1,4p' ~/.local/state/hedge/decisions/pending.jsonl",
     "cat ~/.local/state/hedge/decisions.jsonl.migrated",
     "cat ~/.local/state/hedge/decisions.jsonl.*",
     "hedge decision migrate --check",
   ])("allows reads of the decision store and unrelated decisions folders: %s", async (command) => {
     expect(await refusalOf(bash(command))).toBeUndefined();
+  });
+
+  test.each([
+    "sed -ni '1p' ~/.local/state/hedge/decisions/pending.jsonl",
+    "sed -n '1p' ~/.local/state/hedge/decisions/pending.jsonl -i",
+    "sed -n 'w ~/.local/state/hedge/decisions/pending.jsonl' other.txt",
+    "cd ~/.local/state/hedge/decisions && sed -n '1p' $flags pending.jsonl",
+    "cd ~/.local/state/hedge/decisions && sed -n '1p' -- \"$file\"",
+    "cd ~/.local/state/hedge/decisions && sed -n '1p' * pending.jsonl",
+    "cd ~/.local/state/hedge/decisions && sed -n '1p' pending.jsonl > pending.jsonl",
+    "sed() { touch pending.jsonl; }; cd ~/.local/state/hedge/decisions && sed -n '1p' pending.jsonl",
+  ])("still refuses sed commands that can write: %s", async (command) => {
+    expect(await refusalOf(bash(command))).toContain(blocksCommand);
   });
 
   test.each([
