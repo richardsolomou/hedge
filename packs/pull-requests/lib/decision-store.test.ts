@@ -7,7 +7,7 @@ import { spawnAsync } from "../../../src/testing/spawn.ts";
 import { cleanFixtures, fixture } from "./proof-testing.ts";
 import { decisionCommand } from "./decision-cli.ts";
 import { modeCommand } from "./mode-cli.ts";
-import { ledgerPath, localLedger, type GateResult } from "./decision-ledger.ts";
+import { ledgerPath, localLedger, type GateResult, type LedgerEvent } from "./decision-ledger.ts";
 import { changedUnderGate, decisionLedger, gitLedger, LedgerUnavailable, run, unsharedNote } from "./decision-store.ts";
 import { realIntentIO, sharedEvents } from "../../guards/lib/merge-gate.ts";
 import { mergeGate } from "../../guards/hooks/merge-gate.ts";
@@ -370,6 +370,87 @@ test("a gate pass is not shared when a decision lands on the branch after the ga
   const before = (await one.ledger.view()).shared;
   await two.ledger.append(gate(5, "two"));
   expect(await one.ledger.publish(gate(5, "one"), before)).toEqual({ shared: false, why: changedUnderGate });
+});
+
+const decide = (id: string, prs: string[]): LedgerEvent => ({ type: "decide", decision: { id, at: "2026-12-11T09:10:00.000Z", class: "review", mark: "🤖", question: "Which review level does it get?", answer: "medium", scope: { prs }, where: { thread: "t-two", machine: "two" } } });
+const grant = (scope: { repo: string } | { for: string }): LedgerEvent => ({ type: "mode", mode: "full", ...scope, words: "mode full", thread: "t-two", message: "m-1", machine: "two", at: "2026-12-11T09:20:00.000Z" } as LedgerEvent);
+const voided = (id: string): LedgerEvent => ({ type: "void", id, reason: "the user took it back", at: "2026-12-11T09:30:00.000Z" });
+const reversed = (id: string): LedgerEvent => ({ type: "reverse", id, words: "no, low", thread: "t-two", message: "m-2", machine: "two", at: "2026-12-11T09:40:00.000Z" });
+
+async function gating(earlier: LedgerEvent[] = []) {
+  const shared = await world();
+  legacy(shared.hub.home, "");
+  await shared.migrate();
+  const [one, two] = [shared.machine("one"), shared.machine("two")];
+  if (earlier.length) await two.ledger.append(...earlier);
+  await one.ledger.sync();
+  const judged = (await one.ledger.view()).shared;
+  const raw = async (text: string) => {
+    const file = join(shared.root, "raw.jsonl");
+    writeFileSync(file, `${await shared.branch() ?? ""}${text}\n`);
+    const blob = await shared.git(shared.bare, "hash-object", "-w", file);
+    const tree = await spawnAsync(["git", "mktree"], { cwd: shared.bare, env: shared.env, stdin: new TextEncoder().encode(`100644 blob ${blob}\tdecisions.jsonl\n`) });
+    const parent = await shared.git(shared.bare, "rev-parse", "hedge-decisions");
+    const made = await shared.git(shared.bare, "commit-tree", tree.stdout.trim(), "-p", parent, "-m", "raw line");
+    await shared.git(shared.bare, "update-ref", "refs/heads/hedge-decisions", made);
+  };
+  return { shared, one, two, judged, raw };
+}
+
+test("a decision about another PR lands while the gate runs and the pass is still shared", async () => {
+  const { shared, one, two, judged } = await gating();
+  await two.ledger.append(decide("d-other-pr", ["example/product#7"]), decide("d-other-repo", ["example/elsewhere#1"]));
+
+  expect(await one.ledger.publish(gate(1, "one"), judged)).toEqual({ shared: true });
+  expect(await shared.branch()).toContain(line(gate(1, "one")));
+});
+
+test("a void or reversal of another PR's decision lands while the gate runs and the pass is still shared", async () => {
+  const { one, two, judged } = await gating([decide("d-old", ["example/product#7"])]);
+  await two.ledger.append(decide("d-new", ["example/product#8"]), voided("d-old"), reversed("d-new"));
+
+  expect(await one.ledger.publish(gate(1, "one"), judged)).toEqual({ shared: true });
+});
+
+test("a decision that names the gated PR refuses the pass, in any case of its repository and beside other PRs", async () => {
+  for (const prs of [["example/product#1"], ["Example/Product#1"], ["example/product#7", "example/product#1"]]) {
+    const { shared, one, two, judged } = await gating();
+    await two.ledger.append(decide("d-same", prs));
+    expect(await one.ledger.publish(gate(1, "one"), judged)).toEqual({ shared: false, why: changedUnderGate });
+    expect(await shared.branch()).not.toContain(line(gate(1, "one")));
+  }
+});
+
+test("a void or reversal of the gated PR's decision, or of a decision the ledger does not hold, refuses the pass", async () => {
+  for (const event of [voided("d-mine"), reversed("d-mine"), voided("d-unknown"), reversed("d-unknown")]) {
+    const { one, two, judged } = await gating([decide("d-mine", ["example/product#1"])]);
+    await two.ledger.append(event);
+    expect(await one.ledger.publish(gate(1, "one"), judged)).toEqual({ shared: false, why: changedUnderGate });
+  }
+});
+
+test("a mode grant for a repository, a thread or everyone refuses the pass", async () => {
+  for (const scope of [{ repo: "example/elsewhere" }, { repo: "example/*" }, { repo: "*" }, { for: "t-other" }]) {
+    const { one, two, judged } = await gating();
+    await two.ledger.append(grant(scope));
+    expect(await one.ledger.publish(gate(1, "one"), judged)).toEqual({ shared: false, why: changedUnderGate });
+  }
+});
+
+test("a line the reader cannot parse refuses the pass", async () => {
+  for (const text of ["{not json", JSON.stringify({ type: "decide", decision: { id: "d-bad", scope: { prs: ["example/product#7"] } } }), JSON.stringify({ ...decide("d-zero", ["example/product#01"]) })]) {
+    const { one, judged, raw } = await gating();
+    await raw(text);
+    expect(await one.ledger.publish(gate(1, "one"), judged)).toEqual({ shared: false, why: changedUnderGate });
+  }
+});
+
+test("a rewritten earlier line refuses the pass even when every new line is about another PR", async () => {
+  const { one, two, judged } = await gating([decide("d-old", ["example/product#7"])]);
+  await two.ledger.append(decide("d-other", ["example/product#7"]));
+
+  expect(await one.ledger.publish(gate(1, "one"), [JSON.stringify(decide("d-old", ["example/product#9"]))])).toEqual({ shared: false, why: changedUnderGate });
+  expect(await one.ledger.publish(gate(1, "one"), judged)).toEqual({ shared: true });
 });
 
 test("a gate pass GitHub took while its answer got lost counts as shared on the next try", async () => {

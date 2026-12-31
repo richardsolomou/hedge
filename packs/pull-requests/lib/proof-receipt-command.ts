@@ -15,7 +15,7 @@ import { handlerPublisher, type Published, type PublishRequest } from "./proof-r
 import { reviewDisplay } from "./proof-review-display.ts";
 import { publishLedger } from "./proof-artifacts.ts";
 import { ledgerRoot } from "./proof-store.ts";
-import { mergeCardBlock, mergeCardLine, readTimeline } from "./proof-merge-card.ts";
+import { mergeCardBlock, mergeCardLine, readQuotaFallback, readTimeline } from "./proof-merge-card.ts";
 
 export type ReceiptContext = GateContext & { print: (text: string) => void };
 
@@ -71,9 +71,10 @@ export async function runReceipt(head: ProofIdentity, items: string[] | undefine
   const covered = decisions.filter((decision) => covers(decision, head));
   const reviews = await receiptReviews(head, home);
   const timeline = readTimeline(head, first, context.run);
-  const card = passed ? mergeCardBlock({ summary, body: first.body }) : undefined;
+  const switched = passed ? await readQuotaFallback(home, head, summary.judge.model) : undefined;
+  const card = passed ? mergeCardBlock({ summary, body: first.body, fallback: switched }) : undefined;
   const done = (line: string) => {
-    if (passed) print(mergeCardLine({ ref: head, summary, body: first.body, timeline }, context.now?.() ?? new Date()));
+    if (passed) print(mergeCardLine({ ref: head, summary, body: first.body, timeline, fallback: switched }, context.now?.() ?? new Date()));
     print(line);
     return 0;
   };

@@ -12,7 +12,7 @@ You align with the user on unsettled scope and architecture up front, own implem
 | Upfront scope, architecture, user-visible behavior, contracts | **User** signs the brief |
 | Implementation plan, naming, file layout, test seams, routine intake | **Agent** (logged on the issue or PR) |
 | In-flight forks | **User** only for a critical point, a safety stop, or a user reservation; keep independent work moving |
-| Process: review level, review rounds, finding triage, proof gaps | **Agent** 🤖 (never solicit a review-round `--override` card; confirm one only when the user asks for another round) |
+| Process: review level, review rounds, finding triage, proof gaps | **Agent** 🤖 (never solicit a review-round `--override` card; when the user typed a full request such as "run one more round for <owner/repo>#<n>", run `hedge proof review --override` with it at once and ask no card; confirm one only when the user asks for another round in other words) |
 | Delivery and merge | **Agent** takes PRs to Ready; **User** merges on one stack merge card |
 
 ## Start
@@ -48,5 +48,7 @@ When every pull request of a stack is ready, bring them together: one merge card
 - each gap you accepted, and each known issue.
 
 Above the card, name the decisions a reader would question, each gap you accepted and each known issue. Build an explainer only when the user asks for one. Copy each pull request's question exactly as the merge gate's refusal prints it: `Merge [<owner/repo>#<n>](<pull request URL>) at <full head SHA>?`, plus each held decision it names. The record refuses any other text.
+
+When the user already typed a merge command, such as `merge` or `ship it`, record it as **Merging** in the PR guide says and ask no card for that pull request, unless you accepted a gap on it.
 
 A pull request with a gap you accepted gets its own question on the card, as the merge gate's refusal names it. The user's "Merge" is the merge word for that pull request at that head. Record the answer, "Merge" or "Keep it open", with `hedge decision record --mark 👤 --class merge`; on "Merge" only, merge in the same turn and roll out with `rollout`. A push after the answer needs a new card. When you learn that the user merged a pull request outside the card, watch its deploy with `rollout` from its Deploy step, and change no flag.

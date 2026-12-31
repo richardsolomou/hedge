@@ -1,17 +1,18 @@
 import { closeSync, existsSync, openSync, statSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
-import { askGap, gapCardRef, levelLockDirectory, pinnedLevel, pullRequestDirectory, savedFindings, summaryGaps, authorOf, ciRunningCode, readDecisions, finishReview, requireClosingMode, listStanding, panelCommit, proofDirectory, readJson, readOwed, recordGap, recordGapCommand, recordStanding, requireRoundChoice, requireNone, requireProofs, requireReservation, respondToReview, reuseProof, reviewDirectory, reviewLabel, reviewNames, reviewRecords, reviewRoots, roundId, saveProof, startReview, storeCapturedFindings, unfinishedReview, writeJson, markRecorded, readReservation, recordReceipt, roundDirectories, unrecordedElsewhere, recordFailure, recordMalformed, dropFinalRead, droppedFinalReads, type Reservation, type CapturedBy, type ProofIdentity, type GapProof, type ProofSummary } from "./proof.ts";
+import { askGap, allFinishedReviews, gapCardRef, levelLockDirectory, pinnedLevel, pullRequestDirectory, savedFindings, summaryGaps, authorOf, ciRunningCode, readDecisions, finishReview, requireClosingMode, listStanding, panelCommit, proofDirectory, readJson, readOwed, recordGap, recordGapCommand, recordStanding, requireRoundChoice, requireNone, requireProofs, requireReservation, respondToReview, reuseProof, reviewDirectory, reviewLabel, reviewNames, reviewRecords, reviewRoots, roundId, saveProof, startReview, storeCapturedFindings, unfinishedReview, writeJson, markRecorded, readReservation, recordReceipt, roundDirectories, unrecordedElsewhere, recordFailure, recordMalformed, dropFinalRead, droppedFinalReads, type Reservation, type CapturedBy, type ProofIdentity, type GapProof, type ProofSummary } from "./proof.ts";
 import { answerNumbers, earlierAnswers, triageRule, type FinishedRead } from "./proof-findings.ts";
 import { ledgerRoot, type PullHead } from "./proof-store.ts";
 import { AnswerTaken, appendHeard, appendOnce, decideAlone, hearUser, ledgerHolds, ledgerOf, modesOf } from "./decision-cli.ts";
 import { fold, gateEngineVersion, keptOwed, refText, tierOf, usersAcceptance, thisMachine, type Decision, type LedgerEvent } from "./decision-ledger.ts";
 import { LedgerUnavailable } from "./decision-store.ts";
 import { autonomyOf, gradeOf, type Grade } from "./proof-autonomy.ts";
-import { NoMode, rememberingThreads, t3Threads, type Mode, type Modes, type ReadThreads } from "./mode.ts";
+import { commandT3, NoMode, rememberingThreads, t3Threads, type Mode, type Modes, type ReadThreads } from "./mode.ts";
+import { checkoutRepository } from "./mode-cli.ts";
 import { ciOf, pullSnapshot, readComment, readPullRequest, restJson, runIn, type PullRequest } from "./pr-ci.ts";
 import { isCommitSha } from "./proof-end-table.ts";
-import { askModel, family, isQuotaExhausted, otherFamily, modelLabel, quotaExitCode, readRubric, reviewerRow, sessionFamily, skillReferences, verifyRow, type Family, type Usage } from "./proof-models.ts";
+import { askModelOrClaude, family, isQuotaExhausted, otherFamily, modelLabel, quotaExitCode, readRubric, reviewerRow, sessionFamily, skillReferences, verifyRow, type Family, type Usage } from "./proof-models.ts";
 import { runProof, type RunIO } from "./proof-run.ts";
 import { mutationSweepReason, requireMutationSweep } from "./proof-mutation-sweep.ts";
 import { combinedLens, lensBrief, lensIdle, lensLog, panelLenses, panelLines, publishPanel, readPlan, recordWorker, requeueFailed, resolveLens, runLens, stagedPlan, stagePanel, waitForPanel, withRoundLock, lockNewRound, processStart, roundLock, RoundBusy, RoundGone, type Lens, type LockOwner, type PanelIO, type Plan, type RoundLock, type StartTime } from "./proof-panel.ts";
@@ -97,8 +98,15 @@ start the question with "Run one more review round? <owner/repo>#<n>:", with the
 its URL, and the same two options. Only their choice of "Run one more round" there counts, quoted with the date they
 gave it (quote the full label when it ends with " (Recommended)"), for example
 --override '2026-10-24 "Run one more round"'. --thread names the T3 thread where they answered and defaults to this
-one (T3CODE_THREAD_ID). A typed message, a refusal, or a general rule, such as "ship everything autonomously", does
-not answer a round. The question names the PR, and an answer to the question of another PR does not count. The
+one (T3CODE_THREAD_ID). The user's own message counts too, in every mode, when it is only a request such as "run one
+more round for owner/repo#12", "please run another review round on #12" or the PR's URL, with an optional full stop:
+typed by them in this thread on this machine, with nothing attached, after the PR's last finished round, once. #12
+alone counts only for the repository of this checkout, as Git reads it, never as --repo names it. When this thread or
+the one --thread names runs mode auto or mode full, it does not count when any of your messages since the user's
+previous message typed here asks the round question, however long they are. When the user typed such a request, run
+this command with it at once and ask no card. Any other typed message, a refusal, or a general rule, such as "ship
+everything autonomously", does not answer a round. The question names the PR, and an answer to the question of
+another PR does not count. The
 answer lands in the decision ledger as a 👤 review decision; one answer records one decision and starts one round.
 The round keeps the decision. List decisions with hedge decision list.
 A round starts only once its decision is in the ledger. A round that holds a decision stays reserved until the
@@ -339,6 +347,17 @@ line counts too. The cause starts with "quota exhausted", and hedge proof review
 HEDGE_PROOF_QUOTA_GRACE_MS changes the 5 minutes; 0 stops the run at once. Any other failed exit keeps the last lines
 of its stderr and runs once more after 30 seconds, so a restarted proxy can load its credentials;
 HEDGE_PROOF_RETRY_DELAY_MS changes the wait.
+With the setting pull-requests.quotaFallback on, a Codex reviewer or judge runs once more at once on Claude, without
+the retry, when it stops on spent quota or its last error is a spent-quota message, such as "You've hit your usage
+limit", "Quota exceeded" or "exceeded retry limit, last status: 429". It runs on the Claude row that same-family reads
+use: a Claude fresh-eyes row if the table has one, else the Claude review row. The call stops at most 15 seconds
+after "exceeded retry limit" or a second quota line with no model output since the first; log lines on stderr are no
+output. HEDGE_PROOF_QUOTA_GRACE_MS=0 stops it at its first quota line. One quota line, such as "Reconnecting... 1/5 (unexpected status
+429 Too Many Requests)", stops it after the 5 minutes, because Codex may have recovered and think in silence. A lone
+"Reconnecting... 1/5" is no quota line and runs until the time limit. The evidence names the model with "after Codex
+quota on <Codex model>". HEDGE_PROOF_REVIEWER or HEDGE_PROOF_JUDGE, or an unpinned _MODEL override, keeps the call
+where it is. A Claude failure fails the call, and a panel lens ends there. A stored judge verdict from Claude stays
+for the same input after Codex is back.
 
 A new --scope fixes or --scope final read ignores --lens and --knowledge and verifies the fixes. Only a user's
 --override with --lens requests another panel on that delta. Retrying a reserved panel keeps its lenses.
@@ -865,7 +884,7 @@ async function askReviewer(reserved: SingleRound, head: ProofIdentity, author: F
   const read = { from, commit: head.commit, diff, diffFile, note: leftOutNote(leftOut), crossFamily: otherFamily(row, author) };
   const prompt = fixes ? verifyPrompt({ ...read, fixes }) : await fullPrompt(reserved.scope, read, files, records, head, context);
   await writeFile(diffFile, diff, { mode: 0o600 });
-  const answer = await askModel("reviewer", row, { prompt, cwd: topLevel(run) ?? cwd, readable: [join(home, ".agents/skills"), reserved.directory] }, env, limit);
+  const answer = await askModelOrClaude("reviewer", row, { prompt, cwd: topLevel(run) ?? cwd, readable: [join(home, ".agents/skills"), reserved.directory] }, env, limit, false, author);
   const label = reserved.round === "final" ? "The final read" : `Round ${reserved.round}`;
   if (!answer.ok) return reviewerFailure(reserved.directory, answer, label, print);
   if (fixes) return saveVerifyRead(reserved, head, { ...answer, label }, fixes, diff, print);
@@ -1380,8 +1399,16 @@ async function decisionOf(options: Map<string, string>, head: ProofIdentity, con
   const mode = () => read ??= context.modes(head.repository).then(({ mode }) => mode);
   const words = options.get("--override");
   if (words === undefined) return { mode };
-  await mode();
-  const decision = await hearUser({ class: "review", prs: [head], mark: "👤", words, thread: options.get("--thread"), fits: (heard) => requireRoundChoice(heard, head) }, context, ledgerOf(context));
+  // A typed request may name the PR by number only for the checkout's own repository: read it from Git, never from --repo.
+  // Its last finished round spans every store the read cap counts, so a round recorded under another spelling counts too.
+  const finished = (await allFinishedReviews(context.home, head)).at(-1)?.finishedAt;
+  // The check for the agent's round question applies when either thread, this one or the one --thread names, runs auto or full.
+  // An unreadable mode of the named thread refuses only a typed request; a card answer is checked as before.
+  const named = options.get("--thread");
+  const here = await mode();
+  const there = named ? await modesOf({ ...context, modes: undefined, env: { ...context.env, T3CODE_THREAD_ID: named } })(head.repository).then(({ mode }) => mode, (error: Error) => error) : here;
+  const facts = { mode: there instanceof Error ? there : here === "supervised" ? there : here, checkout: checkoutRepository({ cwd: context.cwd, env: context.env }), lastRound: finished === undefined ? undefined : Number(finished / 1_000_000n) };
+  const decision = await hearUser({ class: "review", prs: [head], mark: "👤", words, thread: named, fits: (heard) => requireRoundChoice(heard, head, facts) }, context, ledgerOf(context));
   return { mode, decision };
 }
 
@@ -1478,7 +1505,7 @@ export async function proofCommand(args: string[], context: ProofContext): Promi
   const own = split < 0 ? args : args.slice(0, split);
   if (own.includes("--help") || own.includes("-h")) { context.print(help(name, command)); return 0; }
   const json = own.includes("--json");
-  const threads = rememberingThreads(context.threads ?? t3Threads(context.home));
+  const threads = rememberingThreads(context.threads ?? t3Threads(context.home, commandT3));
   const modes = modesOf({ ...context, threads });
   const execute = () => {
     if (split >= 0 && !command.takesCommand) throw usageError(name, "Unknown option --");
@@ -1544,15 +1571,15 @@ const timeLimit = (ms: number, signal: AbortSignal) => new Promise<void>((resolv
 
 function gateIOOf(context: CommandContext, signal: AbortSignal, events: LedgerEvent[]): GateIO {
   const read = githubApi(context.env, signal);
-  const api = async (path: string) => {
-    const found = await read(path);
+  const api = async (path: string, ...args: string[]) => {
+    const found = await read(path, ...args);
     if (found === undefined) throw new Error(`GitHub answered 404 for ${path}`);
     return found;
   };
   return githubGateIO(context.env, context.knownThreads, api, () => Promise.resolve(events), context.home);
 }
 
-const seedOf = (pull: PullRequest): Pull => ({ head: pull.head, base: pull.base, defaultBranch: pull.defaultBranch ?? "", open: pull.state === "open", labels: pull.labels, ...pull.branch ? { branch: pull.branch } : {}, ...pull.author ? { author: pull.author } : {} });
+const seedOf = (pull: PullRequest): Pull => ({ head: pull.head, base: pull.base, defaultBranch: pull.defaultBranch ?? "", open: pull.state === "open", labels: pull.labels, ...pull.branch ? { branch: pull.branch } : {}, ...pull.author ? { author: pull.author } : {}, ...pull.createdAt ? { createdAt: pull.createdAt } : {} });
 
 async function cardGaps(head: ProofIdentity, summary: ProofSummary, context: CommandContext): Promise<OpenGap[] | undefined> {
   const open = summary.kinds.flatMap((kind) => kind.state === "gap" && !kind.accepted && kind.gap.reason && kind.gap[gapCardRef] ? [{ kind: kind.kind as string, ref: kind.gap[gapCardRef], reason: kind.gap.reason }] : []);

@@ -3,6 +3,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { access, link, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, join } from "node:path";
 import { normalized, type HeardAnswer } from "./proof-answers.ts";
+import { notTypedHere } from "./typed-command.ts";
 import { cardLabel, choseOption, isRoundCardFor, mergeCardIn } from "./pr-card.ts";
 import { agentsAcceptance, covers, fold, keptOwed, latestHold, live, mergeCardCondition, usersAcceptance, type Decision, type DecisionState, type Ledger, type Mark, type PrRef, type Tier } from "./decision-ledger.ts";
 import type { Family, Usage } from "./proof-models.ts";
@@ -261,8 +262,9 @@ const paidConflictRead = (stoppedAt: string) => `HEAD holds a merge of the base 
 const fixesUnread = (limits: ReadLimits, latest: string): Stop => ({ lead: `${budgetLead(limits)}, and no read checks the production changes since ${short(latest)}.`, next: `${revertSince(latest)} When a merge of the base holds them, such as a conflict resolution, a revert cannot reach them, and the PR stays held until a read checks them. ${knownIssuesStep}` });
 const roundSpent = (limits: ReadLimits): Stop => ({ lead: `${budgetLead(limits)}.`, next: `No Known issues item stands in for an unreviewed production change; revert only unread production commits. ${knownIssuesStep}` });
 const roundCard = (identity: ProofIdentity, lead: string) => `Question: "${roundQuestion} ${cardLabel(identity)}: ${lead}" Options: "${runOption}", "${stopOption}". When they choose "${runOption}", run this command again with --override '<date> "<their full option label>"' (such as '${runOption}', including " (Recommended)" if present).`;
-const askUser = (identity: ProofIdentity, { lead, next }: Stop) => `${lead} Stop here, or ask the user for one --override read instead of closing and recreating the PR. ${roundCard(identity, lead)} When they choose "${stopOption}": ${next}`;
-const capReached = (identity: ProofIdentity, { lead, next }: Stop, mode: Mode) => `${lead} No agent read runs past the cap in mode ${mode} (hedge mode show). ${next} Do not ask the user for another round: a refusal at the cap is a stop, and an open blocker holds the merge. Only the user's --override runs one: when the user asks for it, confirm it with your question tool. ${roundCard(identity, lead)}`;
+const typedRequest = (identity: ProofIdentity) => `When the user already typed "run one more round for ${identity.repository}#${identity.pr}", run this command again at once with --override '<date> "<their words>"' and ask no card.`;
+const askUser = (identity: ProofIdentity, { lead, next }: Stop) => `${lead} Stop here, or ask the user for one --override read instead of closing and recreating the PR. ${typedRequest(identity)} Ask the card only when you raise it yourself: ${roundCard(identity, lead)} When they choose "${stopOption}": ${next}`;
+const capReached = (identity: ProofIdentity, { lead, next }: Stop, mode: Mode) => `${lead} No agent read runs past the cap in mode ${mode} (hedge mode show). ${next} Do not ask the user for another round: a refusal at the cap is a stop, and an open blocker holds the merge. Only the user's --override runs one. ${typedRequest(identity)} When they ask for it in other words, confirm it with your question tool. ${roundCard(identity, lead)}`;
 export const closingStop = (mode: "auto" | "full") => mode === "full"
   ? "If the PR is still held, leave it open, report what holds it, and ask the user how to proceed."
   : "Hold the PR and report the blocker. Do not ask for another round.";
@@ -290,9 +292,9 @@ async function permitReview(identity: ProofIdentity, { spent, stop, counts, deci
     return { closing: true, council: { mode, digests: closed.evidence.map(evidenceDigest), correction: closed.correction } };
   }
   const refusal = "retry" in closed
-    ? `${stop.lead} Auto and Full share one closing read. ${closed.retry}`
+    ? `${stop.lead} Auto and Full share one closing read. ${closed.retry} ${typedRequest(identity)}`
     : mode === "full"
-      ? `${stop.lead} No agent read runs past the cap in mode full (hedge mode show). No closing read runs: ${closed.stop}. ${stop.next} ${closingStop(mode)}`
+      ? `${stop.lead} No agent read runs past the cap in mode full (hedge mode show). No closing read runs: ${closed.stop}. ${stop.next} ${closingStop(mode)} ${typedRequest(identity)}`
       : `${capReached(identity, stop, mode)} No closing read runs: ${closed.stop}.`;
   throw new Error(`${refusal}\n\n${advice}`);
 }
@@ -602,9 +604,33 @@ export function askGap(identity: ProofIdentity, kind: string, reason: string, au
   return `Ask the user with your question tool. Question: "${gapQuestion(identity, kind, reason)}" Options: "${acceptGapOption}", "${keepGapOption}". When they choose "${acceptGapOption}", run ${recordGapCommand(identity, kind)}`;
 }
 
-export function requireRoundChoice(answer: HeardAnswer, ref: PrRef) {
+/**
+ * The user's own request for a round, the whole message: "(please) run one more|another (review) round for|on <PR>",
+ * with an optional full stop. "full" when <PR> is owner/repo#n or its URL, "bare" when it is #n.
+ */
+export function roundRequestFor(words: string, ref: PrRef): "full" | "bare" | undefined {
+  const named = /^(?:please )?run (?:one more|another) (?:review )?round (?:for|on) (\S+?)\.?$/.exec(words.trim().replace(/\s+/g, " ").toLowerCase())?.[1];
+  const full = [`${ref.repository}#${ref.pr}`, `https://github.com/${ref.repository}/pull/${ref.pr}`].map((text) => text.toLowerCase());
+  return named === undefined ? undefined : full.includes(named) ? "full" : named === `#${ref.pr}` ? "bare" : undefined;
+}
+
+/** What a typed round request needs beyond its words: auto or full when either thread runs it, else supervised (or why the named thread's mode is unreadable), the checkout's repository read from Git, and when the PR's last round finished (ms). */
+export type RoundFacts = { mode: Mode | Error; checkout?: string; lastRound?: number };
+
+function typedRoundRequest(answer: HeardAnswer, ref: PrRef, facts: RoundFacts, ask: string) {
+  const request = roundRequestFor(answer.words, ref);
+  if (!request) throw new Error(`"${answer.words}" is a message the user typed. Only their answer to your question tool counts, or their own message that is only "run one more round for ${ref.repository}#${ref.pr}". ${ask}`);
+  if (!answer.here) throw notTypedHere(answer.words, ask);
+  if (request === "bare" && facts.checkout?.toLowerCase() !== ref.repository.toLowerCase()) throw new Error(`"${answer.words}" names the PR by its number alone, which counts only for this checkout's own repository (${facts.checkout ?? "unreadable from Git"}), not ${ref.repository}. Ask the user to name ${ref.repository}#${ref.pr} in full`);
+  if (facts.lastRound === undefined || !(Date.parse(answer.at) > facts.lastRound)) throw new Error(`"${answer.words}" counts only when typed after the PR's last finished round, and this message is older or the PR has none. Run the reads the budget allows first`);
+  if (facts.mode instanceof Error) throw facts.mode;
+  if (facts.mode !== "supervised" && answer.asked) throw new Error(`"${answer.words}" came after you asked "${roundQuestion}" in your messages since the user's previous message typed here, and this thread or the one --thread names runs ${ref.repository} in mode ${facts.mode}, where you never ask for a round: it does not count. Decide within the caps, or stop`);
+  return { question: `The user's typed request for one more review round of ${ref.repository}#${ref.pr}` };
+}
+
+export function requireRoundChoice(answer: HeardAnswer, ref: PrRef, facts: RoundFacts) {
   const ask = `Ask the question that hedge proof printed, which starts "${roundQuestion} ${cardLabel(ref)}:", with the PR as owner/repo#n, a Markdown link or its URL, and the options "${runOption}" and "${stopOption}"`;
-  if (answer.source !== "question") throw new Error(`"${answer.words}" is a message the user typed. Only their answer to your question tool counts. ${ask}`);
+  if (answer.source !== "question") return typedRoundRequest(answer, ref, facts, ask);
   if (!isRoundCardFor(answer.answered, ref)) throw new Error(`"${answer.words}" answers another question ("${answer.answered}"). ${ask}`);
   if (!choseOption(runOption, answer.words)) throw new Error(`The user chose "${answer.words}", not "${runOption}". Stop the review loop`);
 }
@@ -1212,7 +1238,7 @@ async function finishedReviewsIn(reviews: string, purpose: ReviewPurpose = "cove
   return finished.sort((a, b) => (a.finishedAt < b.finishedAt ? -1 : a.finishedAt > b.finishedAt ? 1 : 0));
 }
 
-async function allFinishedReviews(home: string, identity: ProofIdentity) {
+export async function allFinishedReviews(home: string, identity: ProofIdentity) {
   const stores = [join(pullRequestDirectory(home, identity), "reviews"), ...await otherStores(home, identity)];
   const finished = (await Promise.all(stores.map((directory) => finishedReviewsIn(directory)))).flat();
   return finished.sort((a, b) => (a.finishedAt < b.finishedAt ? -1 : a.finishedAt > b.finishedAt ? 1 : 0));

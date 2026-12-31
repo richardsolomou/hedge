@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { spawnRunner } from "../../../src/adapters/run.ts";
 import { waitLock } from "../../../src/lock.ts";
 import { optionalStringSetting } from "../../base/lib/settings.ts";
-import { eventLines, localLedger, parseEvents, thisMachine, type Env, type Ledger, type LedgerEvent } from "./decision-ledger.ts";
+import { eventLines, localLedger, parseEvents, prRef, thisMachine, type Env, type Ledger, type LedgerEvent } from "./decision-ledger.ts";
 
 export const ledgerBranch = "hedge-decisions";
 export const sharedFile = "decisions.jsonl";
@@ -197,7 +197,7 @@ export function gitLedger(context: StoreContext) {
         const present = textLines(base);
         const added = present.slice(judged.length);
         const passLine = JSON.stringify(pass);
-        if (judged.some((entry, index) => present[index] !== entry) || added.some((entry) => entry !== passLine && !otherGate(entry, pass))) return { shared: false, why: changedUnderGate };
+        if (judged.some((entry, index) => present[index] !== entry) || added.some((entry) => entry !== passLine && !otherGate(entry, pass) && !otherDecision(entry, pass, present))) return { shared: false, why: changedUnderGate };
         if (added.includes(passLine)) return { shared: true };
         const blob = await repo.must(["hash-object", "-w", "--stdin"], left(), joined(base, [JSON.stringify(pass)]));
         const made = await repo.commit(blob, parent, `Share a gate pass from ${context.machine}`, left());
@@ -262,6 +262,17 @@ export const changedUnderGate = "the decision ledger changed while the gate ran,
 function otherGate(entry: string, pass: LedgerEvent) {
   const [event] = parseEvents(entry);
   return event?.type === "gate" && pass.type === "gate" && (event.repository.toLowerCase() !== pass.repository.toLowerCase() || event.pr !== pass.pr);
+}
+
+// The gate reads only decisions that cover its own PR, so these lines cannot change what it read.
+function otherDecision(entry: string, pass: LedgerEvent, ledger: string[]) {
+  const [event] = parseEvents(entry);
+  if (!event || pass.type !== "gate") return false;
+  const other = (text: string) => { const ref = prRef(text); return ref.repository.toLowerCase() !== pass.repository.toLowerCase() || ref.pr !== pass.pr; };
+  if (event.type === "decide") return event.decision.scope.prs.every(other);
+  if (event.type !== "void" && event.type !== "reverse") return false;
+  const targets = parseEvents(ledger.join("\n")).flatMap((held) => held.type === "decide" && held.decision.id === event.id ? [held.decision] : []);
+  return targets.length > 0 && targets.every((decision) => decision.scope.prs.every(other));
 }
 
 export const unsharedNote = "Saved on this machine but not shared yet: other machines cannot see it, and a merge from another machine ignores it until it is shared. Hedge shares it at the next sync, within five minutes";

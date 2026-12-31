@@ -49,7 +49,7 @@ Each pull request you open for me, including each stack layer, has one **owning 
 
 - In a map or loop whose lanes run as `delegate_task` subthreads, the conductor or coordinator owns the pull requests.
 - Ask Hedge's question as it prints it, with the PR as `owner/repo#n`, a Markdown link or its URL, and put context before it, never in it. Record my answer with the command the card names, and never ask me again.
-- My "Merge" answer on a merge card is my merge word in the thread that asked it, for that pull request at that head. That thread merges or enqueues it in the same turn, as soon as `hedge proof gate` passes at that head, except in a repository that skips the gate. It never hands the word to another thread. A new head voids it.
+- My "Merge" answer on a merge card is my merge word in the thread that asked it, for that pull request at that head. That thread merges or enqueues it in the same turn, as soon as `hedge proof gate` passes at that head, except in a repository that skips the gate. It never hands the word to another thread. A new head voids it. A merge command I typed, such as "merge" or "ship it", needs no card: record it as **Merging** in `pull-requests.md` says.
 - Hand each open pull request over before the thread settles, archives, or moves, to a thread on the same machine: `hedge pr handover` finds the new thread only in this machine's T3. Keep your watch until the transfer is done.
   1. Ask the thread that takes it over to link it with `link_pull_request` and watch it with `watch_pull_request`.
   2. Check with `list_thread_pull_requests` that the new thread links and watches it.

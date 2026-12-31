@@ -108,6 +108,8 @@ case "$*" in
       fi
     fi
     exit 0;;
+  "api graphql "*CLOSED_EVENT*)
+    echo '{"data":{"repository":{"pullRequest":{"timelineItems":{"nodes":[]}}}}}'; exit 0;;
   "api graphql "*)
     case "$*" in *"reviewThreads(first: 50, after: "*"-f owner="[Ee]xample" -f repo="[Pp]roduct" -F number="[0-9]*) ;; *) echo "gh: the fake serves the review threads of example/product only" >&2; exit 1;; esac
     all="$*"; n=\${all##*-F number=}; n=\${n%%[!0-9]*}

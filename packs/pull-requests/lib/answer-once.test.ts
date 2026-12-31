@@ -76,7 +76,7 @@ test("the merge card counts with the PR as a Markdown link or its URL, and a car
   expect(await merges()).toBe(true);
 });
 
-test("a typed Merge or yes never counts as the merge word, even right after the merge question", async () => {
+test("a typed Merge that T3 does not show as typed here, or a typed yes, never counts as the merge word, even right after the merge question", async () => {
   const { pr, head } = await gated();
   const question = `Merge ${link} at ${head}?`;
   pr.say("Merge", question);
@@ -202,11 +202,12 @@ test("a changed reason while the card is open needs a new answer", async () => {
   expect((await pr.hedge("gate")).code).toBe(0);
 });
 
-test("the help of hedge decision, review and gate says a typed message never counts, and names the card with the gaps", async () => {
+test("the help of hedge decision, review and gate says which typed message counts, and names the card with the gaps", async () => {
   const pr = await checkout();
   const help = async (run: Promise<{ output: string }>) => (await run).output.replace(/\s+/g, " ");
   const decision = await help(pr.decide("--help"));
-  expect(decision).toContain("Only answers to a question tool in the T3 app count; a typed message does not.");
+  expect(decision).toContain("Only answers to a question tool in the T3 app count; a typed message does not, except a merge command, below.");
+  expect(decision).toContain("When the user typed a merge command in this thread, record it at once");
   expect(decision).toContain("(#n, repo#n, owner/repo#n, a Markdown link or its URL)");
   expect(decision).toContain("records --condition '<full head sha>: merge card' itself when you leave it out");
   expect(decision).toContain(`When hedge proof gate prints "merge question with the gaps", its card ends with "It accepts the <kind> (<record>) gap."`);

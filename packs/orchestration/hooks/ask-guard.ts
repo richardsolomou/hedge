@@ -3,7 +3,8 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { type Hook, printing, runHook } from "../../base/lib/hook.ts";
 import { workflowOff } from "../../base/lib/project-workflow.ts";
-import { matchThread, type ShellThread, t3CliRunner, withT3Session } from "../../base/lib/t3/index.ts";
+import { matchThread, type ShellThread, withT3Session } from "../../base/lib/t3/index.ts";
+import { hookT3, realT3Clock, retryT3Timeout, type T3Clock, type T3Limits } from "../../pull-requests/lib/mode.ts";
 import { backgroundReason, unwaitedBackgroundTasks } from "../lib/background-stop.ts";
 import { awaitsChecks, childNeedsUserAction, claudeTaskRuns, isSnoozed, needsUserAction, stopCheckDeadlineMs, waits, type ProcessTable, type StopHookEvent } from "../lib/thread-waits.ts";
 import { asksForDecision, asksInProse, personName, proseTitles } from "../lib/prose-question.ts";
@@ -134,9 +135,10 @@ export async function guardCard(event: ToolEvent, options: CardGuardOptions, thr
   return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: proseCardReason } };
 }
 
-const t3CallMs = 3_000;
+/** The Stop hook's wake check gives up after stopCheckDeadlineMs, so the T3 read, retry included, fits inside it. */
+export const askGuardT3: T3Limits = { ...hookT3, budgetMs: stopCheckDeadlineMs };
 
-async function readShell(home: string, threadId?: string): Promise<Snapshot> {
+const readShell = (home: string, threadId: string | undefined, clock: T3Clock) => retryT3Timeout(askGuardT3, async (steps) => {
   let result: Snapshot | undefined;
   try {
     return await withT3Session(async (client) => {
@@ -148,16 +150,16 @@ async function readShell(home: string, threadId?: string): Promise<Snapshot> {
         result.provider = projection.providerThreads.find((item) => item.id === projection.thread.activeProviderThreadId);
       }
       return result;
-    }, { home, ttl: "1m", timeoutMs: t3CallMs, runCli: t3CliRunner({ timeoutMs: t3CallMs }) });
+    }, { home, ttl: "1m", ...steps });
   } catch (error) {
     if (result) return result;
     throw error;
   }
-}
+}, clock);
 
-const liveShell = (home: string): ReadShell => {
+export const liveShell = (home: string, clock = realT3Clock): ReadShell => {
   let snapshot: Promise<Snapshot> | undefined;
-  return (threadId) => (snapshot ??= readShell(home, threadId));
+  return (threadId) => (snapshot ??= readShell(home, threadId, clock));
 };
 
 export type StopDeps = { threadId?: string; processes?: ProcessTable; deadline?: () => Promise<void>; hidden?: IsHidden; now?: () => number };

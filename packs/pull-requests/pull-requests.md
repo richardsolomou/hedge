@@ -4,7 +4,7 @@ The workflow that the mode skills and the delivery path in `ship-it` follow.
 
 ## Mode selection
 
-Only the user switches modes. For an explicit switch, ask "Which mode should thread <id> run in?" with the question tool and record the choice as `hedge mode --help` says. Skip the switch when the requested mode already comes from a grant of this thread or its parent. Follow the mode that `hedge mode set` prints. On refusal, follow the printed instructions. If it says `Not recorded`, ask again once the hub answers. Never reuse that answer. If no next step is given, stop and report the unconfirmed mode.
+Only the user switches modes. When the user typed the switch as a whole message, such as `mode full` or `$mode-full`, record it at once with `hedge mode set <mode> --thread <id> --words '<date> "<their message>"'` and ask no card. When that refuses, or for a switch in other words, for another thread or for a repository, ask "Which mode should thread <id> run in?" with the question tool and record the choice as `hedge mode --help` says. Skip the switch when the requested mode already comes from a grant of this thread or its parent. Follow the mode that `hedge mode set` prints. On refusal, follow the printed instructions. If it says `Not recorded`, ask again once the hub answers. Never reuse that answer. If no next step is given, stop and report the unconfirmed mode.
 
 In each destination thread, run `hedge mode show --repo <owner/name>` for its target repository. Use the mode and tracking issue label it prints. Children inherit a thread grant. Independent threads and side fixes take the most specific repository grant, otherwise Supervised.
 
@@ -40,6 +40,7 @@ Show me a comment before you post it as `pull-requests.commentApproval` says: `p
 Follow `hedge proof respond --help` for triage and `hedge proof review --help` for the current limits. Follow refusals. Never recreate a PR or split a small fix into a stack to reset the budget.
 
 - **Supervised** asks only the override questions the refusal names, under the conditions it gives. Ask before cutting scope.
+- **A typed round request, in every mode.** When the user typed a full request such as "run one more round for <owner/repo>#<n>", run `hedge proof review --override` with it at once and ask no card.
 - **Auto and Full** set a higher level when step 3 requires it with `hedge proof level set <level> --reason '<why>'`. Do not solicit overrides. At the cap, cut scope, revert unread work or record eligible non-blocking issues.
 - **Closing read in Auto and Full.** For a blocker fix and its test, run `hedge proof review --scope final --base <last-reviewed-sha>` on the original branch before pushing. This also works on existing PRs after an upgrade. Leave a late review bot finding open until you push the verified fix. A HOLD ends the read. When the refusal asks for one correction, commit it on top of the rejected patch. Run the same command in the same mode with the original base. Both reviewers must verify the full patch against the original evidence and the objection. See `hedge proof review --help` for eligibility and retries. If a blocker remains, hold the PR open and report the reason. In Full, ask the user how to proceed.
 
@@ -66,6 +67,8 @@ For a queue, ask for each open layer, starting with the lowest one.
 Submit the queue command on its own. A delegation from another machine
 also needs a card when Hedge cannot check the remote parent.
 Keep Slack work in this thread or a child with a T3 parent link.
+
+When the user typed a merge command as a whole message, such as `merge`, `ship it`, `merge when happy`, `ship em` or `merge #12`, record it at once with `hedge decision record --mark 👤 --class merge --pr <owner/repo#n> --words '<date> "<their message>"'` and ask no merge card. End each message that waits for that word with a last line that names the pull request, so that a bare `merge` has one meaning. Merge once the gate passes, also after later pushes. When the record or the merge hook refuses it, do what the refusal says. When the user takes it back, end it with `hedge decision void`.
 
 Merge as the `rollout` skill says. When `pull-requests.mergeCommand` is set, use it in repos that name no other method.
 

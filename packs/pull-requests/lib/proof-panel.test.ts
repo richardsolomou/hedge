@@ -1124,3 +1124,52 @@ test("hedge proof review --help documents the fresh-eyes model row for same-fami
   expect(help).toContain("fresh-eyes row");
   expect(help).toContain("off the security row to that family's lane");
 });
+
+test("with pull-requests.quotaFallback on, lenses and the judge that hit Codex quota answer on Claude in the same round and judge run, the evidence names Claude, and the merge card says same-family", async () => {
+  const pr = await checkout();
+  pr.pullRequestState({ body: `Greets new members.\n\n${graded("non-critical", "medium")}` });
+  await pr.commit("feature.txt", "greet\n");
+  await pr.hedge("require", "--none", "--reason", "docs only");
+  pr.env.HEDGE_SETTINGS = JSON.stringify({ ...settings, "pull-requests.quotaFallback": "on" });
+  pr.env.HEDGE_PROOF_RETRY_DELAY_MS = "0";
+  pr.env.HEDGE_PROOF_JUDGE = undefined;
+  pr.env.HEDGE_PROOF_JUDGE_MODEL = undefined;
+  recordingModel(pr, "claude", clean);
+  writeFileSync(join(pr.env.PATH!.split(":")[0]!, "codex"), `#!/bin/sh\necho codex >> "${pr.home}/codex-runs"\ncat >/dev/null\necho '{"type":"error","message":"exceeded retry limit, last status: 429 Too Many Requests"}'\nexit 1\n`, { mode: 0o755 });
+  const switched = "review-codex-model (after Codex quota on review-model)";
+
+  const bin = pr.env.PATH!.split(":")[0]!;
+  writeFileSync(join(bin, "claude"), "#!/bin/sh\ncat >/dev/null\necho 'Claude is down' >&2\nexit 1\n", { mode: 0o755 });
+  await pr.hedge("review", "--lens", "correctness");
+  const failed = await pr.hedge("review", "--wait");
+  expect(failed.code).toBe(1);
+  expect(failed.output).toContain(`correctness: failed by gpt (review-model)`);
+  expect(failed.output).toContain("Claude failed after the Codex quota stop: exit 1: Claude is down (after a retry) (after 1 attempt)");
+  expect(failed.output).toContain("risk: failed by gpt (review-model)");
+  expect(readFileSync(join(pr.home, "codex-runs"), "utf8")).toBe("codex\n".repeat(2));
+
+  recordingModel(pr, "claude", clean);
+  await pr.hedge("review", "--lens", "correctness");
+  expect((await pr.hedge("review", "--wait")).code).toBe(0);
+  const shown = (await pr.hedge("show")).output;
+  expect(shown).toContain(`correctness: done by claude (${switched})`);
+  expect(shown.split("\n")[0]).toContain(switched);
+  expect(readFileSync(join(pr.pullRequest, "reviews/1/findings.md"), "utf8")).toContain(`## Correctness lens, by ${switched}`);
+  expect(readdirSync(join(pr.pullRequest, "reviews"))).toEqual(["1"]);
+
+  writeFileSync(join(bin, "claude"), "#!/bin/sh\ncat >/dev/null\necho 'Claude is down' >&2\nexit 1\n", { mode: 0o755 });
+  const unavailable = await pr.hedge("gate");
+  expect(unavailable.code).not.toBe(0);
+  expect(unavailable.output).toContain("judge: unavailable (Claude failed after the Codex quota stop: exit 1: Claude is down (after a retry))");
+  expect(existsSync(join(pr.pullRequest, "judge")) ? readdirSync(join(pr.pullRequest, "judge")).filter((name) => name.endsWith(".json")) : []).toEqual([]);
+
+  const judge = recordingModel(pr, "claude", verdict());
+  const gate = await pr.hedge("gate");
+  expect(judge.prompt()).toContain("in a fresh session, apart from the session that wrote it");
+  expect(judge.prompt()).not.toContain("from the model family that did not write it");
+  expect(gate.output).toContain(`pass by ${switched}`);
+  expect(gate.output).toContain("review and judge on Claude after Codex quota, same-family: the author is Claude too");
+  expect(gate.code).toBe(0);
+  const records = readdirSync(join(pr.pullRequest, "judge")).filter((name) => name.endsWith(".json")).map((name) => JSON.parse(readFileSync(join(pr.pullRequest, "judge", name), "utf8")));
+  expect(records).toEqual([expect.objectContaining({ model: switched, passed: true })]);
+});

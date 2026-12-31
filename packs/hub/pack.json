@@ -72,6 +72,13 @@
       "ask": "never"
     },
     {
+      "key": "hub.diskSweepDocker",
+      "question": "Should the disk sweep also remove this machine's Docker unused build cache and dangling images older than a day? It talks only to /var/run/docker.sock and the default builder, never removes volumes, containers or tagged images, and skips the prune unless the engine names itself as Docker.",
+      "type": "boolean",
+      "default": false,
+      "ask": "never"
+    },
+    {
       "key": "hub.diskAlertGigabytes",
       "question": "Below how many free gigabytes after a cleanup does the hub tell you?",
       "type": "number",
@@ -150,10 +157,11 @@
         "hub.alias",
         "hub.diskSweepGigabytes",
         "hub.diskAlertGigabytes",
+        "hub.diskSweepDocker",
         "hub.threadFolder"
       ],
-      "sentence": "The hub cleans a devbox whose disk runs low with hedge prune and each tool's own cache cleaner, and names the largest folders only when that cannot free enough.",
-      "risk": "The sweep deletes only this. Through hedge prune: worktrees idle for 6 hours, or 24 when no T3 thread or agent owns them, whose commits are on the default branch or in a merged pull request, whose T3 thread is closed, or whose agent has been idle for a day. Their commits stay on their branch, but their lockfile and tool output changes are dropped. Also worktree folders that Git no longer tracks and no open T3 thread uses. Itself: the oldest part of a T3 boot log over 100 MB. Through pnpm store prune, uv cache prune and go clean -cache: caches those tools fill again. It never runs Nix garbage collection and never removes Cargo build output, the uv cache folder, old T3 versions, Docker data or Bun's cache, which projects can link into. It deletes no other file. For the rest, you decide."
+      "sentence": "The hub cleans a devbox whose disk runs low with hedge prune and each tool's own cache cleaner, plus this machine's Docker build cache when you turn it on, and names the largest folders only when that cannot free enough.",
+      "risk": "The sweep deletes only this. Through hedge prune: worktrees idle for 6 hours, or 24 when no T3 thread or agent owns them, whose commits are on the default branch or in a merged pull request, whose T3 thread is closed, or whose agent has been idle for a day. Their commits stay on their branch, but their lockfile and tool output changes are dropped. Also worktree folders that Git no longer tracks and no open T3 thread uses. Itself: the oldest part of a T3 boot log over 100 MB. Through pnpm store prune, uv cache prune and go clean -cache: caches those tools fill again. Only when you turn it on, and only on this machine's Docker at /var/run/docker.sock when it names itself as Docker: through docker builder prune --all on the default builder, unused build cache; through docker image prune, dangling images older than a day. It never runs Nix garbage collection and never removes Cargo build output, the uv cache folder, old T3 versions, Docker volumes, containers or tagged images, or Bun's cache, which projects can link into. It deletes no other file. For the rest, you decide."
     },
     {
       "id": "linked-hub",

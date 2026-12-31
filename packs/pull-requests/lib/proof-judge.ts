@@ -4,7 +4,7 @@ import { basename, dirname, extname, isAbsolute, join } from "node:path";
 import { optionalStringSetting } from "../../base/lib/settings.ts";
 import type { CiResult, Owed } from "./proof.ts";
 import type { ModelAnswer, ModelRequest } from "./proof-models.ts";
-import { capped, diffCap } from "./proof-review.ts";
+import { capped, diffCap, independenceOf } from "./proof-review.ts";
 import { withoutReceipt } from "./proof-receipt.ts";
 import { captureOf, captureText, runRecordOf, type RunRecord } from "./proof-provenance.ts";
 
@@ -129,7 +129,7 @@ export async function judgePrompt(input: JudgeInput) {
   const evidence = await evidenceSection(input);
   const owed = input.owed.kinds.length ? input.owed.kinds.join(", ") : `none, for the reason below\n${untrusted("the reason no proof is owed", input.owed.none?.reason ?? "no reason recorded")}`;
   const template = input.template !== undefined && input.template.length <= evidenceCap ? input.template : undefined;
-  const independence = input.crossFamily ? "from the model family that did not write it" : "in a fresh session, apart from the session that wrote it";
+  const independence = independenceOf(input.crossFamily);
   const prompt = `${instructions(independence, askedQuestions(input), evidence.verified, Boolean(input.hasKnown), template !== undefined)}
 
 ## Ledger, as hedge read it

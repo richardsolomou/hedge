@@ -16,6 +16,57 @@ Under each `### ` heading of a release, a line gives the date, the pull request,
 - A denied shell call says that no part ran, and T3 merge refusals name missing
   or invalid target fields.
 
+### A typed `mode full` or `merge` counts without a card
+
+- `hedge mode set` now takes the user's own message when it is only the
+  switch, such as "mode full", "switch to full mode", "switch mode to full" or
+  `$mode-full`, the same for auto and supervised. It covers that thread and
+  the lanes it starts. `--for`, `--repo` and a thread that Slack started still
+  need the card.
+- `hedge decision record --class merge` now takes the user's own message when
+  it is only a merge command: "merge", "ship it", "ship em", or "merge" or
+  "ship" with PRs. "ok," or "looks good," may open it and "when happy" or
+  "once green" may end it.
+- Without a PR it means the PRs that the agent's last message names and that
+  were open when the user typed. "merge" needs one, or one on the last line;
+  "ship em" covers all of them. The merge hook then lets that thread merge
+  them, also at a later head once the gate passes there, and dream PRs too.
+- The merge card stays for a proof gap the agent accepted, a newer "Keep it
+  open", a thread that Slack started, and a PR that this machine's GitHub
+  login did not open, unless the message names it. In a repository that skips
+  the gate, such a PR counts only at the head it was recorded at.
+- A command ends when the PR closes, and before it is recorded also when the
+  user says something else, typed or on a card. A queued message counts from
+  the time the user typed it.
+- The guides, the mode skills, the merge hook and the gate now tell agents to
+  record a typed command and ask no card.
+
+### A typed request runs one more review round
+
+- `hedge proof review --override` now also takes the user's own message when it
+  is only a request such as "run one more round for owner/repo#12", "please run
+  another review round on #12" or the PR's URL. Before, only an answer on the
+  round card counted. It works in every mode, needs no question before it, and
+  counts once, typed after the PR's last finished round.
+- It counts only when the user typed it in this thread on this machine, with
+  nothing attached, in a thread that Slack did not start. `#12` alone counts
+  only for the checkout's own repository as Git reads it, never as `--repo`
+  names it. When this thread or the one `--thread` names runs mode auto or
+  mode full, it does not count after the agent's round question anywhere in
+  its messages since the user's previous message typed there. It never
+  answers a merge, a gap, a level or a mode.
+- The mode skills, the pull request guide and the cap refusals now say: when
+  the user typed such a request, run `hedge proof review --override` with it at
+  once and ask no card.
+
+### A gate pass survives decisions about other pull requests
+
+- `hedge proof gate` now shares its pass when another thread records a
+  decision, a void or a reversal about another pull request while the gate
+  runs. Before, any such line threw the pass away with "the decision ledger
+  changed while the gate ran". A line about the same pull request, a mode
+  grant, or a line Hedge cannot read still makes you run the gate again.
+
 ### A merged PR keeps its proof receipt
 
 - `hedge proof receipt`, with or without `--body-only`, `--github` or
