@@ -2,8 +2,8 @@ import { commandsIn, type Command } from "../../base/lib/shell-words.ts";
 
 export const killReason = (person: string) => "Hedge blocked this command: matching full command lines also matches the agent's own shell, "
   + "which holds this command's text, so it kills the tool call (exit 144) or waits forever. "
-  + "Find the PID with `pgrep -a <name>` or `ps`, then `kill <pid>`. "
-  + `A bracket pattern such as \`pkill -f '[b]un dev'\` cannot match itself. If you are not sure, stop and ask ${person}.`;
+  + "Use the PID you recorded when you started the process. Check `ps -A -o pid -o comm` if you need to look it up. "
+  + `Verify that the PID belongs to your task, then run \`kill <pid>\` in a separate call. If you are not sure, stop and ask ${person}.`;
 
 const pgrepValued = "dgGPstuUF";
 

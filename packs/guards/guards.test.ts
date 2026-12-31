@@ -1041,6 +1041,13 @@ describe("the gh guard", () => {
 describe("the kill guard", () => {
   const refusal = (command: string) => guard(bash(command), temp.make("home-"), temp.make("root-"))?.hookSpecificOutput.permissionDecisionReason;
 
+  test("points to a process listing and a separate PID-specific kill", () => {
+    expect(refusal("pkill -f vite")).toContain("Check `ps -A -o pid -o comm`");
+    expect(refusal("pkill -f vite")).toContain("run `kill <pid>` in a separate call");
+    expect(refusal("ps -A -o pid -o comm")).toBeUndefined();
+    expect(refusal("kill 1234")).toBeUndefined();
+  });
+
   test.each([
     'pkill -f "bun dev"',
     "pkill -9 -f vite",
