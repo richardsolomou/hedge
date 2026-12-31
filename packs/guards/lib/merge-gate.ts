@@ -358,10 +358,12 @@ function mcpPr(input: Record<string, unknown>): { repository: string; pr: number
 }
 
 const t3Tool = /^mcp__t3[-_]code__/;
+const t3Repository = (value: unknown): value is string => typeof value === "string" && repoSlug.test(value);
+const t3Number = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 
 function t3Pr(input: Record<string, unknown>): { repository: string; pr: number } | undefined {
   const { repository, number } = input;
-  return typeof repository === "string" && repoSlug.test(repository) && Number.isSafeInteger(number) && Number(number) > 0 ? { repository, pr: Number(number) } : undefined;
+  return t3Repository(repository) && t3Number(number) ? { repository, pr: number } : undefined;
 }
 
 const trimmed = (value: unknown) => typeof value === "string" ? [value.trim()] : [];
@@ -383,6 +385,13 @@ function mcpIntent(tool: string, input: Record<string, unknown>): MergeIntent {
   if (!merges && !(writesComment && sent().some((text) => enqueueLine.test(text)))) return { targets: [] };
   if (!merges && (/review/i.test(name) || input.reviewThreadId != null)) return { targets: [], refusal: otherEndpointReason };
   const named = t3 ? t3Pr(input) : name === "merge_pull_request" ? serverPr(input) : mcpPr(input);
+  if (!named && t3 && name === "pull_request_merge") {
+    const fields = [
+      ...t3Repository(input.repository) ? [] : ["`repository` as owner/repo"],
+      ...t3Number(input.number) ? [] : ["`number` as a positive integer"],
+    ].join(" and ");
+    return { targets: [], refusal: `Hedge blocked this merge: it needs the PR's repository and number to check the target. Provide ${fields} in the T3 merge tool.` };
+  }
   if (!named) return { targets: [], refusal: unnamedReason(merges ? "merges a PR" : "posts `/trunk merge`") };
   if (!merges) return { targets: [{ ...named, via: `${tool} comment` }] };
   const head = t3 || name === "merge_pull_request" ? input.expectedHeadSha : undefined;

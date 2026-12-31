@@ -417,13 +417,14 @@ describe("which calls enqueue or merge", () => {
   test("a T3 merge or /trunk merge comment that leaves T3 to pick the PR is refused, since the gate cannot check it", () => {
     for (const input of [
       { expectedHeadSha: head },
-      { number: 7, expectedHeadSha: head },
-      { repository: "example/product", expectedHeadSha: head },
-      { repository: "https://github.com/example/product", number: 7, expectedHeadSha: head },
-      { repository: "example/product", number: "7", expectedHeadSha: head },
-      { repository: "example/product", number: 0, expectedHeadSha: head },
       { owner: "example", repo: "product", pullNumber: 7, expectedHeadSha: head },
-    ]) expect(mcp("mcp__t3-code__pull_request_merge", input).refusal).toContain("merges a PR without naming the PR");
+    ]) expect(mcp("mcp__t3-code__pull_request_merge", input).refusal).toContain("Provide `repository` as owner/repo and `number` as a positive integer");
+    for (const input of [{ number: 7 }, { repository: "https://github.com/example/product", number: 7 }]) {
+      expect(mcp("mcp__t3-code__pull_request_merge", { ...input, expectedHeadSha: head }).refusal).toContain("Provide `repository` as owner/repo in the T3 merge tool");
+    }
+    for (const number of [undefined, "7", 0]) {
+      expect(mcp("mcp__t3-code__pull_request_merge", { repository: "example/product", number, expectedHeadSha: head }).refusal).toContain("Provide `number` as a positive integer in the T3 merge tool");
+    }
     expect(mcp("mcp__t3-code__pull_request_respond", { body: "/trunk merge" }).refusal).toContain("posts `/trunk merge` without naming the PR");
   });
 
@@ -992,7 +993,7 @@ describe("the hook against GitHub, faked at the gh boundary, and real checkouts,
       return JSON.parse(output).hookSpecificOutput.permissionDecisionReason;
     };
     expect(await answer({ repository: "example/product", number: 9, expectedHeadSha: head })).toContain("has not passed at the head of example/product#9");
-    expect(await answer({ expectedHeadSha: head })).toContain("merges a PR without naming the PR");
+    expect(await answer({ number: 9, expectedHeadSha: head })).toContain("Provide `repository` as owner/repo in the T3 merge tool");
   });
 
   test("a stack layer's parent is its open PR, not a newer closed one, and two open parents are refused", async () => {
