@@ -17,7 +17,7 @@ const hunkHeader = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/;
 const verdicts = [["killed ", /^(\d+) by +\S/], ["equivalent ", /^(\d+) because +\S/]] as const;
 
 export async function requireMutationSweep(home: string, head: ProofIdentity, run: Run, env: Env, body?: string) {
-  const reason = sweepReason(gradeOf(body ?? readPullRequest(head, run).body));
+  const reason = mutationSweepReason(gradeOf(body ?? readPullRequest(head, run).body));
   if (!reason) return;
   const excluded = excludedPaths(head.repository, env);
   const leftToLiveRun = excluded !== undefined && Boolean((await readOwed(home, head))?.kinds.includes("live-run"));
@@ -25,21 +25,30 @@ export async function requireMutationSweep(home: string, head: ProofIdentity, ru
   const skipped = leftToLiveRun ? hunks.filter(({ path }) => excluded(path)) : [];
   const swept = hunks.filter((hunk) => !skipped.includes(hunk));
   const paths = [...new Set(swept.map(({ path }) => path))];
+  const liveRunPaths = [...new Set(skipped.map(({ path }) => path))];
+  let ignored = 0;
   const covered = (await evidenceLines(home, head)).flatMap((line) => {
     const named = paths.flatMap((path) => namedLine(path, line));
-    return named.length === 1 ? named : [];
+    if (named.length === 1) return named;
+    const candidate = line.trimStart();
+    if (!named.length && liveRunPaths.some((path) => namedLine(path, candidate).length)) return [];
+    if (verdicts.some(([prefix]) => candidate.startsWith(prefix))) ignored++;
+    return [];
   });
   const uncovered = swept.filter(({ path, start, end }) => !covered.some((named) => named.path === path && named.line >= start && named.line <= end));
   if (!uncovered.length) return;
   const owesNoLiveRun = excluded && !leftToLiveRun && uncovered.some(({ path }) => excluded(path))
     ? `${sweepExclusionSetting} leaves a hunk of an excluded path to the live-run only while the PR owes one: run hedge proof require --kinds live-run.\n`
     : "";
-  throw new Error(`${head.repository}#${head.pr} is ${reason}, so its first final read needs mutation-sweep evidence at HEAD ${head.commit.slice(0, 7)}: in each changed production hunk, a mutant that a test killed. No killed mutant covers:
+  const ignoredNote = ignored
+    ? `\nIgnored ${ignored} verdict ${ignored === 1 ? "line" : "lines"} that did not match either verdict format for exactly one swept path.\n`
+    : " ";
+  throw new Error(`${head.repository}#${head.pr} is ${reason}, so its first final read needs mutation-sweep evidence at HEAD ${head.commit.slice(0, 7)}: in each changed production hunk, a mutant that a test killed.${ignoredNote}No killed mutant covers:
 ${hunkList(uncovered)}${skipped.length ? `Hunks ${liveRunCovered}:\n${hunkList(skipped)}` : ""}${owesNoLiveRun}Mutate each hunk, run the tests that should catch it, and print one line per killed mutant: "killed <path>:<line> by <test>". For a hunk that no mutant can change, such as a comment, print "equivalent <path>:<line> because <why>". Save that output at HEAD with hedge proof run --kind ${mutationSweepKind} -- <your sweep command>, then run this command again. Only output that hedge proof run captured counts.`);
 }
 
 export const liveRunCoverage = (head: ProofIdentity, run: Run, env: Env) => (body: string): SweepExclusion | undefined => {
-  const excluded = sweepReason(gradeOf(body)) ? excludedPaths(head.repository, env) : undefined;
+  const excluded = mutationSweepReason(gradeOf(body)) ? excludedPaths(head.repository, env) : undefined;
   if (!excluded) return undefined;
   try {
     const hunks = changedHunks(head, run).filter(({ path }) => excluded(path)).map(hunkName);
@@ -56,7 +65,7 @@ function excludedPaths(repository: string, env: Env) {
   return globs.length ? (path: string) => globs.some((glob) => glob.match(path)) : undefined;
 }
 
-function sweepReason({ tier, oneWay }: Grade) {
+export function mutationSweepReason({ tier, oneWay }: Grade) {
   const critical = tier === "critical";
   if (critical && oneWay) return "critical and a one-way door";
   return critical ? "critical" : oneWay ? "a one-way door" : undefined;

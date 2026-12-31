@@ -43,6 +43,38 @@ async function fixThenRead(pr: Checkout, reviewer: ReturnType<typeof fakeModel>,
   return { result, reviewed: await pr.git("rev-parse", "HEAD") };
 }
 
+test("level prerequisites show the recorded proofs, risk callout and sweep before a read", async () => {
+  const pr = await checkout();
+  pr.pullRequestState({ body: "Greets new members." });
+
+  const missing = await pr.hedge("level", "--prerequisites");
+  expect(missing.code).toBe(1);
+  expect(missing.output).toContain("- Owed proofs: run hedge proof require");
+  expect(missing.output).toContain("- Merge-risk callout: the PR body has no merge-risk callout");
+  expect(missing.output).toContain("- Mutation sweep: grade the PR to check");
+
+  await pr.hedge("require", "--kinds", "live-run,prod-shape");
+  pr.pullRequestState({ body: graded("critical") });
+  const critical = await pr.hedge("level", "--prerequisites");
+  expect(critical.code).toBe(0);
+  expect(critical.output).toContain("- Owed proofs: live-run, prod-shape");
+  expect(critical.output).toContain("- Merge-risk callout: grade and Tier recorded");
+  expect(critical.output).toContain("- Mutation sweep: required before the first final read for production hunks outside live-run coverage (critical)");
+
+  pr.pullRequestState({ body: graded("non-critical").replace("**Merge risk: low**", "**Merge risk: low** · one-way door: the stored format changes") });
+  expect((await pr.hedge("level", "--prerequisites")).output).toContain("- Mutation sweep: required before the first final read for production hunks outside live-run coverage (a one-way door)");
+
+  const ordinaryPr = await checkout();
+  ordinaryPr.pullRequestState({ body: graded("non-critical") });
+  await ordinaryPr.hedge("require", "--none", "--reason", "prose only");
+  const ordinary = await ordinaryPr.hedge("level", "--prerequisites");
+  expect(ordinary.output).toContain("- Owed proofs: declared none");
+  expect(ordinary.output).toContain("- Mutation sweep: not required");
+  expect(ordinary.output).not.toContain("pinned");
+  expect(existsSync(join(pr.pullRequest, "reviews"))).toBe(false);
+  expect(existsSync(join(ordinaryPr.pullRequest, "reviews"))).toBe(false);
+});
+
 test("hedge proof level derives the level from the merge-risk grade and the Tier line, and names what an ungraded PR lacks", async () => {
   const pr = await checkout();
   const levelOf = async (body: string) => {

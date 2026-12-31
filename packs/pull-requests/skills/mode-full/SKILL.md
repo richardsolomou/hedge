@@ -19,8 +19,8 @@ Run `ship-it` to its Merge stop on the approval bot's stamp, as "stamp it, ship 
 
 - **Stamp it.** Merge on the bot's approval and a `hedge proof gate` pass at the head; without an approval bot, merge on a person's approval. Where the stamp would ask the user, decide yourself: stamp another team's code and put the message for that team in the final report; leave a pull request with a danger-area hunk, or one the bot refuses for a reason only a person covers, open, and name it in the final report.
 - **Merge authority.** Check `hedge mode show --repo <owner/name>` for the target repository, which may differ from the checkout. Follow its mode. In Full, thread and inherited grants authorize merge subject to repository and user rules. Obtain any required named approval in this conversation. A repository grant alone allows enqueue, but direct merge only for own tooling opened by this machine's GitHub login under a Full `owner/name` or `owner/*` grant. A wildcard `*` is insufficient. For other direct merges, record the merge command the user typed, as **Merging** in the PR guide says; without one, ask the merge card.
-- **Decide alone.** Decide every proof gap and design choice yourself, and record it with `hedge decision record --mark 🤖`. Ask the user nothing during autonomous work beyond the merge cards above and a broadcast card below.
-- Use the closing read only under **Review decisions**. Never solicit a gate or review override.
+- **Decide alone.** Decide every proof gap and design choice yourself, and record it with `hedge decision record --mark 🤖`. During autonomous work, ask the user only for the merge cards above, the review-cap handback below, or the broadcast card below.
+- Use the closing read only under **Review decisions**. If the PR is still held at the review cap, leave it open and ask the user how to proceed. Never solicit a gate or review override.
 - **Brief, shaping, grilling, and prototypes.** Ask the user nothing here. Run **Brief** in `build` when installed. You sign the brief, answer each round and accept or reject prototypes. Record decisions and the dated go as yours on the issue, map or thread. Close each prototype ticket and open your final report with the brief and decisions.
 
 ## The council
@@ -38,7 +38,7 @@ The following blockers stop only the affected part. Finish independent work. Kee
 - a secret or a sign-in only the user has;
 - a broadcast that asks people to approve a pull request, such as the approval bot's broadcast to a review channel. Your mode, a grant, or a lane's prompt never sends one. Only the user's yes to it for that pull request on your question tool in this thread does. Ask that card only for a critical, time-sensitive pull request, and recommend no broadcast;
 - a required approval that GitHub enforces, such as branch protection or a code owner review. Never use `--admin` or another bypass.
-- a `hedge proof gate` that still fails after the council's answer and your reverts, cuts, and known issues, for a reason other than a spent review cap.
+- a `hedge proof gate` that still fails after the council's answer and your reverts, cuts, and known issues, including a spent review cap.
 
 ## When the user steps in
 

@@ -589,6 +589,19 @@ describe("hook runner", () => {
     });
   });
 
+  test("a shell refusal says that the entire call was blocked", async () => {
+    const dir = join(temp.make("hooks-"), "PreToolUse");
+    mkdirSync(dir);
+    writeFileSync(join(dir, "a-guard.ts"), "");
+    const input = JSON.stringify({ tool_name: "Bash", tool_input: { command: "echo first; echo second" } });
+    const reason = "Blocked by policy.";
+    const run = scripted({ "a-guard.ts": ok(JSON.stringify(preToolUse({ permissionDecision: "deny", permissionDecisionReason: reason }))) });
+    const answer = JSON.parse((await dispatch(dir, "claude", input, run)).stdout);
+    expect(answer.hookSpecificOutput.permissionDecisionReason).toBe(`${reason} Nothing in the shell call ran.`);
+    const blocked = await dispatch(dir, "claude", input, scripted({ "a-guard.ts": { code: 2, stdout: "", stderr: reason } }));
+    expect(blocked).toEqual({ code: 2, stdout: "", stderr: `${reason} Nothing in the shell call ran.\n` });
+  });
+
   test("a later hook cannot replace the secret guard's redaction", async () => {
     const dir = hooksPrinting({
       "secret-guard.ts": { hookSpecificOutput: { hookEventName: "PostToolUse", updatedToolOutput: "[redacted]" } },

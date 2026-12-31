@@ -6,6 +6,16 @@ Under each `### ` heading of a release, a line gives the date, the pull request,
 
 ## [Unreleased]
 
+### Clearer review and shell guard refusals
+
+- Before the first read, run `hedge proof level --prerequisites` to see owed
+  proofs, the risk callout, and when production hunks need a mutation sweep.
+  The sweep refusal counts verdict lines that did not parse for one swept path.
+- Full mode leaves a pull request open when review cannot continue at the
+  cap. The user can decide how to proceed from the existing pull request.
+- A denied shell call says that no part ran, and T3 merge refusals name missing
+  or invalid target fields.
+
 ### A typed `mode full` or `merge` counts without a card
 
 - `hedge mode set` now takes the user's own message when it is only the

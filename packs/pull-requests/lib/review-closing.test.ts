@@ -20,8 +20,7 @@ const correctable = (objection: string) => JSON.stringify({ decision: "CORRECTAB
 const clean = "FINDINGS:\n(none)\nCOVERED: feature.ts\n";
 const spent = "The review budget of 2 reads at review level low is spent";
 const closingSpent = "No closing read runs: this PR's one closing read is spent";
-const endWithoutUser = "When a blocker stays open, end the PR without the user: close it with a comment that names each open blocker, keep its branch, and file a follow-up issue";
-const askNothing = "Ask the user nothing: no round card, no override card, no question.";
+const fullHandback = "If the PR is still held, leave it open, report what holds it, and ask the user how to proceed.";
 const capCard = "Question: \"Run one more review round?";
 const refusal = (run: Promise<unknown>) => run.then(() => "ran", (error: Error) => error.message);
 const gate = (pr: Checkout) => pr.hedge("gate").then((run) => run.output, (error: Error) => error.message);
@@ -117,8 +116,7 @@ test.each(["auto", "full"] as const)("a second reviewer holding the fix in %s sp
   const refused = await refusal(pr.hedge(...next));
 
   expect(refused).toContain("HOLD unrelated change");
-  expect(refused).toContain(mode === "auto" ? "Hold the PR" : endWithoutUser);
-  if (mode === "full") expect(refused).toContain(askNothing);
+  expect(refused).toContain(mode === "auto" ? "Hold the PR" : fullHandback);
   expect(refused).not.toContain(capCard);
   expect(await gate(pr)).toContain("HEAD not reviewed");
   expect(await pushRefusal(pr)).toContain("Hedge blocked this push");
@@ -517,14 +515,14 @@ test("an unanswered blocker gets no closing read, and the refusal says how to ea
 test.each([
   ["rejected", "rejected: the trigger does not hold", "no blocker of final read 1 is answered fixed, so no fix needs the read."],
   ["known", "known: listed under Known issues", "a blocker of final read 1 is answered known, and a known blocker holds the merge."],
-])("a blocker answered %s gets no closing read, and the refusal ends the PR without the user", async (_, verdict, why) => {
+])("a blocker answered %s gets no closing read, and the refusal leaves the PR open for the user", async (_, verdict, why) => {
   const { pr, next } = await spentOnBlocker("full");
   await respond(pr, "final-1", verdict);
 
   const refused = await refusal(pr.hedge(...next));
 
   expect(refused).toContain(`No closing read runs: ${why}`);
-  expect(refused).toContain(endWithoutUser);
+  expect(refused).toContain(fullHandback);
   expect(refused).not.toContain(capCard);
 });
 
@@ -555,7 +553,7 @@ test.each([
   const refused = await refusal(pr.hedge(...next));
 
   expect(refused).toContain("No closing read runs: final read 1 reported no blocker.");
-  expect(refused).toContain(endWithoutUser);
+  expect(refused).toContain(fullHandback);
 });
 
 test("Auto checks a fixed blocker before pushing and shares the closing read with Full", async () => {
