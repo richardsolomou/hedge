@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { workflowOff } from "../lib/project-workflow.ts";
 import type { Hook, HookResult } from "../lib/hook.ts";
+import { shellTools } from "../lib/shell-words.ts";
 import { redactSecrets } from "./secret-guard.ts";
 
 export type { HookResult };
@@ -22,6 +23,13 @@ function projectFor(input: string) {
   }
 }
 
+function shellCall(input: string): boolean {
+  try { return shellTools.has(JSON.parse(input)?.tool_name); }
+  catch { return false; }
+}
+
+const shellStopped = (reason: unknown) => [typeof reason === "string" ? reason.trim() : "", "Nothing in the shell call ran."].filter(Boolean).join(" ");
+
 export async function dispatch(dir: string, provider: string, input: string, run: RunHook = runInProcessWithin(engineRoot)): Promise<HookResult> {
   const results: Array<HookResult & { name: string; json?: Decision }> = [];
   const event = basename(dir);
@@ -37,10 +45,17 @@ export async function dispatch(dir: string, provider: string, input: string, run
   if (project) outputs.push({ hookEventName: event, additionalContext: "Project workflow off for " + project + " this turn. Run each push to origin or merge on its own. Mixed commands keep normal checks." });
   const protect = mergeSpecific(provider, outputs);
   const blocked = results.find((result) => result.code === 2);
-  const answer = (decision: Decision): HookResult => ({ code: 0, stdout: `${JSON.stringify(decision)}\n`, stderr: problems });
+  const answer = (decision: Decision): HookResult => {
+    const specific = decision.hookSpecificOutput;
+    if (event === "PreToolUse" && (decision.decision === "block" || specific?.permissionDecision === "deny") && shellCall(input)) {
+      if (specific?.permissionDecision === "deny") specific.permissionDecisionReason = shellStopped(specific.permissionDecisionReason);
+      if (decision.decision === "block") decision.reason = shellStopped(decision.reason);
+    }
+    return { code: 0, stdout: `${JSON.stringify(decision)}\n`, stderr: problems };
+  };
   if (blockJson) return answer({ ...blockJson, hookSpecificOutput: denying(protect, blockJson.reason ?? "") });
   if (blocked && protect) return answer({ decision: "block", reason: blocked.stderr.trim(), hookSpecificOutput: denying(protect, blocked.stderr.trim()) });
-  if (blocked) return { code: 2, stdout: "", stderr: problems + blocked.stderr };
+  if (blocked) return { code: 2, stdout: "", stderr: problems + (event === "PreToolUse" && shellCall(input) ? `${shellStopped(blocked.stderr)}\n` : blocked.stderr) };
   if (protect) return answer({ ...results.find((result) => result.json?.hookSpecificOutput)?.json, hookSpecificOutput: protect });
   const first = results.find((result) => result.code === 0 && result.stdout.trim());
   return { code: first || !problems ? 0 : 1, stdout: first?.stdout ?? "", stderr: problems };
